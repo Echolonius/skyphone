@@ -1097,7 +1097,38 @@ async fn wait_for_local_preview(
     device_name: &str,
     retry: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<LocalPreviewOutcome> {
+    let sigterm = crate::signal::sigterm_future()
+        .await
+        .context("failed to install SIGTERM handler")?;
+    tokio::pin!(sigterm);
+    wait_for_local_preview_until(
+        opts,
+        shared_video,
+        geometry,
+        cfg,
+        device_name,
+        retry,
+        async {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = &mut sigterm => {}
+            }
+        },
+    )
+    .await
+}
+
+async fn wait_for_local_preview_until<F: std::future::Future<Output = ()>>(
+    opts: &SessionOptions,
+    shared_video: &SharedVideo,
+    geometry: &GeometryTracker,
+    cfg: &ScrcpyConfig,
+    device_name: &str,
+    retry: tokio::sync::oneshot::Receiver<()>,
+    interrupt: F,
+) -> Result<LocalPreviewOutcome> {
     let mut stop = opts.stop_rx.clone();
+    tokio::pin!(interrupt);
     let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
     telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     telemetry_tick.tick().await;
@@ -1115,6 +1146,11 @@ async fn wait_for_local_preview(
                     None => std::future::pending::<()>().await,
                 }
             } => {
+                let frames = shared_video.feed.lock().await.frame_count;
+                return Ok(LocalPreviewOutcome::Stopped(frames));
+            }
+            _ = &mut interrupt => {
+                tracing::info!("local preview received SIGINT/SIGTERM; cleaning up");
                 let frames = shared_video.feed.lock().await.frame_count;
                 return Ok(LocalPreviewOutcome::Stopped(frames));
             }
@@ -2693,6 +2729,47 @@ mod tests {
         {
             LocalPreviewOutcome::Stopped(frames) => assert_eq!(frames, 42),
             LocalPreviewOutcome::Upgrade => panic!("stop must win over upgrade"),
+        }
+    }
+
+    #[tokio::test]
+    async fn local_preview_exits_cleanly_on_signal_interrupt_instead_of_leaking_stream() {
+        let video = SharedVideo::new();
+        video.feed.lock().await.frame_count = 7;
+        let geometry = GeometryTracker::new(GeometrySnapshot::passthrough(480, 1056));
+        let opts = SessionOptions::for_device(
+            Adb::new(PathBuf::from("/bin/true")),
+            "emulator-5590",
+            ScrcpyConfig::default(),
+            PathBuf::from("/nonexistent/prelogin-auth.json"),
+            "http://127.0.0.1:1",
+        );
+        let (_retry_tx, retry_rx) = tokio::sync::oneshot::channel();
+        let (sig_tx, sig_rx) = tokio::sync::oneshot::channel::<()>();
+        let wait = tokio::spawn(async move {
+            wait_for_local_preview_until(
+                &opts,
+                &video,
+                &geometry,
+                &opts.scrcpy,
+                "PHY110",
+                retry_rx,
+                async move {
+                    let _ = sig_rx.await;
+                },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        sig_tx.send(()).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("local preview must exit on SIGINT/SIGTERM")
+            .unwrap()
+            .unwrap();
+        match outcome {
+            LocalPreviewOutcome::Stopped(frames) => assert_eq!(frames, 7),
+            LocalPreviewOutcome::Upgrade => panic!("signal must stop local preview"),
         }
     }
 
