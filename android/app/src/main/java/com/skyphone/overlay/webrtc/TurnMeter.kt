@@ -8,16 +8,31 @@ class TurnMeter(private val report: (String) -> Unit) {
     private var start = -1L
     private var last = -1L
     private var speaking = false
+    private var muted = false
     private var turn = 0
     private var action = false
     private var sound = false
 
+    /** Disabling the WebRTC track can stop callbacks entirely, so silence cannot close this turn. */
+    @Synchronized
+    fun setMuted(value: Boolean) {
+        muted = value
+        if (value) {
+            start = -1
+            last = -1
+            speaking = false
+        }
+    }
+
     @Synchronized
     fun input(now: Long, loud: Boolean): Boolean? {
+        if (muted) return null
         if (loud) {
             if (start < 0) start = now
-            last = now
-            if (!speaking && now - start >= 30) {
+            if (speaking) {
+                last = now
+            } else if (now - start >= 30) {
+                last = now
                 speaking = true
                 turn++
                 action = false
@@ -36,7 +51,7 @@ class TurnMeter(private val report: (String) -> Unit) {
 
     @Synchronized
     fun response(now: Long, audio: Boolean) {
-        if (turn == 0 || speaking || now < last || (if (audio) sound else action)) return
+        if (last < 0 || speaking || now < last || (if (audio) sound else action)) return
         if (audio) sound = true else action = true
         report("voice turn=$turn warm=${turn > 1} ${if (audio) "decoded" else "action"}Ms=${now - last}")
     }

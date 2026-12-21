@@ -397,7 +397,7 @@ class OverlayService : Service() {
         sessionJob = null
         resetStatus?.let { handler.removeCallbacks(it) }
         watchdog?.cancel()
-        runCatching { rtcClient?.setMuted(true) }
+        runCatching { rtcClient?.setMuted(true, stopping = true) }
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
         stopCaptureOnly()

@@ -37,4 +37,39 @@ class TurnMeterTest {
         assertEquals(listOf("voice turn=1 warm=false actionMs=170", "voice turn=1 warm=false decodedMs=270",
             "voice turn=2 warm=true actionMs=170", "voice turn=2 warm=true decodedMs=270"), events)
     }
+
+    @Test fun muteWithoutMoreCallbacksDiscardsOldTurnAndRestartsDucking() {
+        val events = mutableListOf<String>()
+        val meter = TurnMeter { events.add(it) }
+        meter.input(0, true)
+        assertEquals(true, meter.input(30, true))
+        meter.setMuted(true)
+        assertNull(meter.input(200, true))
+        assertNull(meter.input(240, true))
+        meter.setMuted(false)
+        meter.input(26000, false)
+        meter.response(26100, true)
+        meter.response(26200, false)
+        meter.input(26300, true)
+        meter.input(26310, false)
+        meter.response(26320, true)
+        assertTrue(events.isEmpty())
+        meter.input(26400, true)
+        assertEquals(true, meter.input(26430, true))
+        assertEquals(false, meter.input(26600, false))
+        meter.response(26630, true)
+        assertEquals(listOf("voice turn=2 warm=true decodedMs=200"), events)
+    }
+
+    @Test fun aClickAfterSpeechCannotMoveTheEndOfTheTurn() {
+        val events = mutableListOf<String>()
+        val meter = TurnMeter { events.add(it) }
+        meter.input(0, true)
+        meter.input(30, true)
+        meter.input(190, false)
+        meter.input(260, true)
+        meter.input(270, false)
+        meter.response(300, false)
+        assertEquals(listOf("voice turn=1 warm=false actionMs=270"), events)
+    }
 }

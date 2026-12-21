@@ -319,13 +319,15 @@ class MainActivity : Activity() {
             put(label("Skyphone", 22, bold = true).apply { gravity = Gravity.START }, w = 0, weight = 1f)
             put(icon(Glyph.SETTINGS, "设置", soft) { show(Page.SETTINGS) }, w = dp(48), h = dp(48))
         })
+        val heading = label(current.title, if (wide) 24 else 30, bold = true).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            isAccessibilityHeading = true
+        }
+        val sessionControls = status.active
         val identity = stack().apply {
             val size = if (wide) 74 else 112
             put(Brand(context), w = dp(size), h = dp(size))
-            put(label(current.title, if (wide) 24 else 30, bold = true).apply {
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                isAccessibilityHeading = true
-            }, if (wide) 14 else 28)
+            put(heading, if (wide) 14 else 28)
             val detail = when {
                 current == Step.CONNECTING -> "连接完成后再说话"
                 status.active && !OverlayService.notificationsVisible(context) -> "通知已关闭，请回到这里停止共享"
@@ -357,11 +359,20 @@ class MainActivity : Activity() {
             val hint = listOfNotNull(if (fast) FastestAccess.NOTICE else null,
                 if (status.active) "切换速度下次会话生效" else null).joinToString(" · ")
             put(label(hint, 15, muted).apply { minimumHeight = dp(28) }, 6)
-            if (status.active && current != Step.CONNECTING) {
-                put(button(if (current == Step.MUTED) "恢复麦克风" else "静音") {
-                    OverlayService.instance?.toggleMute()
-                    show(Page.HOME)
-                }, 8)
+            if (sessionControls && current != Step.CONNECTING) {
+                // Keep Stop attached so a tap immediately after Mute cannot be lost during layout.
+                fun muteLabel(step: Step) = if (step == Step.MUTED) "恢复麦克风" else "静音"
+                lateinit var muteButton: TextView
+                muteButton = button(muteLabel(current)) {
+                    if (status.active) {
+                        OverlayService.instance?.toggleMute()
+                        val next = step()
+                        heading.text = next.title
+                        muteButton.text = muteLabel(next)
+                        rendered = next
+                    }
+                }
+                put(muteButton, 8)
             }
             val checking = fastest.checking && !status.active
             val action = when {
@@ -370,7 +381,9 @@ class MainActivity : Activity() {
                 else -> current.action
             }
             put(button(action, true) {
-                if (current == step() && !capturing) beginVoice()
+                if (sessionControls) {
+                    if (status.active) OverlayService.instance?.stopSession("user_stop")
+                } else if (current == step() && !capturing) beginVoice()
             }.apply { isEnabled = !capturing && !checking }, 16)
         }
         if (wide) {
