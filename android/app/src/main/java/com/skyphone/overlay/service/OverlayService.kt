@@ -209,11 +209,13 @@ class OverlayService : Service() {
         val sdUrl = prefs.getString("sd_url", SkydiveApi.DEFAULT_SD_URL) ?: SkydiveApi.DEFAULT_SD_URL
         val proxyPref = prefs.getString("http_proxy", "")?.trim().orEmpty()
         val proxyUrl = proxyPref.ifEmpty { creds.proxy.orEmpty() }
+        val speedTier = prefs.getString("speed_tier", "default") ?: "default"
+        val model = SkydiveApi.resolveModel(speedTier)
 
         setStatus(SessionStatus.CONNECTING, "正在连接 Skydive...")
         OverlayLog.i(
             "Starting session: plan=${creds.planType} expired=${creds.isExpired()} " +
-                "proxy=${if (proxyUrl.isBlank()) "none" else proxyUrl} sdUrl=$sdUrl",
+                "proxy=${if (proxyUrl.isBlank()) "none" else proxyUrl} sdUrl=$sdUrl speedTier=$speedTier model=$model",
         )
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -265,7 +267,7 @@ class OverlayService : Service() {
 
         sessionJob = scope.launch {
             runCatching {
-                rtc.connect(creds, sdUrl, proxyUrl, initialText)
+                rtc.connect(creds, sdUrl, proxyUrl, initialText, model = model)
             }.onFailure { e ->
                 OverlayLog.e("Skydive 建联失败: ${e.message}", e)
                 setStatus(SessionStatus.ERROR, "连接失败：${e.message?.take(60)}")
@@ -336,11 +338,12 @@ class OverlayService : Service() {
                     val prefs = getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
                     val sdUrl = prefs.getString("sd_url", SkydiveApi.DEFAULT_SD_URL) ?: SkydiveApi.DEFAULT_SD_URL
                     val proxy = prefs.getString("http_proxy", "")?.trim()?.ifEmpty { creds.proxy.orEmpty() }
+                    val model = SkydiveApi.resolveModel(prefs.getString("speed_tier", "default"))
                     val client = SkydiveRtcClient(this@OverlayService) { ev -> onRtcEvent(ev) }
                     rtcClient = client
                     val (helper, obs) = client.createCapturerObserver()
                     capturer?.initialize(helper, applicationContext, obs)
-                    client.connect(creds, sdUrl, proxy, text)
+                    client.connect(creds, sdUrl, proxy, text, model = model)
                 }
             } else {
                 val i = Intent(this, MainActivity::class.java).apply {

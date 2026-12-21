@@ -1,116 +1,180 @@
 # Skyphone 纯安卓端悬浮窗模式（无运行时 ADB）可行性研究与真机验证报告
 
-> 分支：`feat/android-overlay`（研究原型，暂不请求合并）
+> 分支：`feat/android-overlay`（研究原型，Draft PR #6，暂不请求合并）
 > 原型代码：`android/`（纯 Kotlin + `org.webrtc` + `MediaProjection` + `AccessibilityService`）
-> 测试机型：OPPO PHY110（ColorOS / Android 16，API 36，物理分辨率 1440×3168，density 640）
+> 测试机型：OPPO PHY110（`cd198c0`，ColorOS / Android 16，API 36，物理分辨率 1440×3168，density 640）
 
 ## 1. 结论摘要
 
-（待真机闭环实测数据填入后最终确认；当前已完成纯 Kotlin 原型构建、单元测试与网络连通性验证。）
+**结论：可行（已在 Android 16 真机跑通完整 Skydive 闭环），适合作为无需电脑的便携控制入口；但在「免重复录屏授权、锁屏/熄屏控制、国产 ROM 隐私遮蔽、多指复杂手势与发热功耗」上相比电脑端（ADB + scrcpy）存在明确的系统级限制。**
 
-原型在仓库新增的 `android/` 目录中实现完整闭环：
+本次原型只安装一个 APK（`com.skyphone.overlay.debug`），运行时不依赖电脑或 ADB，直接在手机本机完成：
 
 ```
 悬浮球/面板 (SYSTEM_ALERT_WINDOW)
    │
-   ├─► MediaProjection → VirtualDisplay (480×1056, 16 对齐) → SurfaceTexture (GPU 纹理)
-   │       → libwebrtc HardwareVideoEncoder (MediaCodec H.264 baseline 42e01f) → WebRTC RTP
+   ├─► MediaProjection → VirtualDisplay (480×1056, 16 对齐) → SurfaceTexture (GPU OES 纹理)
+   │       → libwebrtc HardwareVideoEncoder (c2.qti.avc.encoder H.264 baseline 42e01f) → WebRTC RTP
    │
-   ├─► OkHttp POST /realtime/sd (SDP offer/answer 握手)
+   ├─► OkHttp POST /realtime/sd (SDP offer/answer 握手，支持 sd-fast / sd-ultrafast)
    │
    └─► DataChannel "skydive_v1"
            ├─ 上行：input.text.append / computer.command.results
            └─ 下行：computer.commands → CommandExecutor → AccessibilityService
-                   (dispatchGesture / performGlobalAction / inputMethod.commitText)
+                   (dispatchGesture / performGlobalAction / inputMethod.commitText / ACTION_SET_TEXT)
 ```
+
+真机实测结果：
+- **建联耗时**：SDP offer 生成与 ICE gathering 约 **191–208ms**；握手 `POST /realtime/sd` 返回 HTTP 201 约 **407–526ms**；从开始建联到 `PeerConnection CONNECTED` 约 **1.08–1.52s**，到 `skydive_v1` DataChannel `OPEN` 约 **1.29–1.97s**，收到 `session.created` 约 **1.40–2.28s**。
+- **媒体质量与 RTT**：硬编 H.264 `480×1056`（profile-level-id `42e01f`），编码器为高通硬件 `c2.qti.avc.encoder`，动态画面稳定 **12–15fps**（静态画面自动降帧省电），码率约 **1.0–1.8Mbps**（配置 `min=1.2Mbps / max=2.5Mbps / maxFps=15`），WebRTC 媒体链路 RTT 约 **97–176ms**。
+- **单步动作延迟**：
+  - 画面采集到模型动作回传本机（`frameNtpAge`，已修正 NTP 1900 → Unix 1970 纪元差）：常规约 **482–806ms**。
+  - 本机执行与回执：单次点按 `dispatchGesture` 完成约 **63–85ms**，滑动（180ms 行程）约 **185–191ms**，600ms 长按约 **616ms**，整批动作从收到到发出 `computer.command.results` 回执约 **80–216ms**。
+  - **Default (`sd-fast`) vs Fastest (`sd-ultrafast`)**：相同网络与首屏任务下，`sd-fast` 首动作到达通常在指令发送后约 **0.8–2.0s**（复杂页面更长）；`sd-ultrafast` 实测握手 HTTP 201 耗时 **434ms**（返回 `session.id=rtc_u94_179329ac795e44c48e3cfd89fc545055`），从发出 `input.text.append`（`02:34:52.537`）到收到首个 `computer.move`（`02:34:52.826`）仅 **289ms**，到首个点按手势完成（`02:34:52.900`）仅 **363ms**，决策首步延迟降低约 **2–3 倍**（注意额度消耗最高可达 10×）。
+- **端到端任务**：从悬浮面板/首页发起 `Open Settings` 与 `OpenCamera`，模型均正确识别桌面图标并真实打开手机「设置」与「相机」，全程 `overlayIgnored=0`（隐藏模式下）且无 `FATAL` 崩溃。
 
 ## 2. 协议对齐（以仓库 `src/` 为实现真源）
 
-阅读并核对了仓库现有实现：
-
 - **握手请求**（`src/skydive/handshake.rs`）：
-  - URL：`https://chatgpt.com/realtime/sd`
+  - URL：`https://chatgpt.com/realtime/sd`。
   - Headers：`Authorization: Bearer <access_token>`、`ChatGPT-Account-ID: <account_id>`、`User-Agent: skyphone/0.1.0-android-overlay`、`X-Skydive-Preview: 1`、`Content-Type: application/json`。
-  - Body：`session.type="skydive"`、`session.model="sd-fast"`、`session.computer.platform="macos"`（服务端仅接受 `macos` / `windows`）、`reasoning_effort="low"`、`drawing.supported=[]`、`previews=[]`、`timing.client_action_freshness=1`；`transport.type="webrtc"`，`transport.sdp=<ICE gathering 完成后的完整 offer SDP>`。
-  - 预期响应：HTTP `201`，返回 `session.id` 与 `transport.sdp`（answer）。
-  - Android 专属上下文：仓库握手 JSON 中未使用额外未验证字段（避免触发严格 schema 校验 `invalid_value`），因此将安卓语义（左键=点按、右键=~600ms 长按、拖拽=滑动、Esc=Back、Home=回桌面、无菜单栏、每步等待画面刷新）附加在首条 `input.text.append` 文本尾部（与 `src/skydive/mod.rs` 中 `enrich_instruction` 思路一致）。
-- **WebRTC 媒体与通道**（`src/media/webrtc.rs`）：
-  - 视频轨 `video0` + 音频轨 `audio0` 共用 `stream0`；DataChannel label `skydive_v1`（`ordered=true`）。
-  - 视频编码优先协商 H.264 baseline：`level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f`。
-- **DataChannel 事件**（`src/skydive/events.rs`）：
-  - 文字输入：`{"type":"input.text.append","event_id":"event_<uuid32>","submission_id":"<uuid>","text":"...","source":"typed"}`。
-  - 命令过滤：仅执行 `op == ""` 或 `op == "ready"` 的更新，忽略 `begin` / `delta` / `cancelled` / `cancel` 流式预览帧。
-  - 动作回执：`{"type":"computer.command.results","event_id":"<uuid>","results":[{"command_id":"...","status":"succeeded","timestamp":<f64 unix ms>}]}`（失败时 `status="failed"` 并附 `code`；不带 `timestamp_ms` 或 `batch_seq`）。
-- **坐标映射**（`src/geometry.rs`、`src/scrcpy/control.rs`）：
-  - 与桌面端完全一致的 `compute_stream_size(1440, 3168, 1056) = (480, 1056)`（16 像素对齐，长边 ≤1056，横屏自动变为 `1056×480`）。
-  - 模型返回的绝对坐标基于 WebRTC 编码帧像素坐标；换算到物理像素：`px = vx * physW / videoW`，`py = vy * physH / videoH`（在 1440×3168 ↔ 480×1056 下恰好为 3 倍关系）。
-  - 支持 `Coord` 三种形态：`{"absolute": v}`、`{"relative": delta}`、裸数值 `v`，并维护虚拟光标状态（不带 `x/y` 的 `click`/`scroll` 使用当前光标）。
+  - Body：`session.type="skydive"`、`session.model="sd-fast"`（Default）或 `"sd-ultrafast"`（Fastest，对应 `src/cli.rs` 的 `SpeedTier::Ultrafast`）、`session.computer.platform="macos"`、`reasoning_effort="low"`、`drawing.supported=[]`、`previews=[]`、`timing.client_action_freshness=1`；`transport.type="webrtc"`，`transport.sdp=<完整 offer SDP>`。
+  - Android 专属上下文：仓库握手 JSON 未发送额外未验证字段（避免触发严格 schema 校验 `invalid_value`），因此将安卓语义（左键=点按、右键=~600ms 长按、拖拽=滑动、Esc=Back、Home=回桌面、无菜单栏、每步等待画面刷新）附加在 `input.text.append` 文本尾部（与 `src/skydive/mod.rs` 中 `enrich_instruction` 思路一致）。
+- **WebRTC 与 DataChannel**（`src/media/webrtc.rs`、`src/skydive/events.rs`）：
+  - 视频轨 `video0` + 音频轨 `audio0` 共用 `stream0`；DataChannel `skydive_v1`（`ordered=true`）；`RtpTransceiver.setCodecPreferences` 将 H.264 `42e01f` 置顶，服务端 answer 确认协商为 `H264/90000` + `42e01f`。
+  - 仅执行 `op == ""` 或 `"ready"` 的命令更新，忽略 `begin` / `delta` / `cancelled` / `cancel` 流式预览。
+  - 回执格式：`{"type":"computer.command.results","event_id":"<uuid>","results":[{"command_id":"...","status":"succeeded","timestamp":<f64 unix ms>}]}`；失败时 `status="failed"` 且必须附带非空字符串 `code`（实测缺失 `code` 或传 `null` 会触发服务端 `invalid_event: Expected a valid computer-profile event`）。
+  - 对 `computer.label` / `computer.clear` 等桌面标注扩展命令，与 Rust 端 `ComputerCommand::Unknown` 行为保持一致（不执行本地动作、回执 `succeeded` 并记录 `unsupported_noop` 日志）；同时补充支持了真机日志中出现的 `computer.hold`（按拖拽起点处理）与 `computer.launch_app`。
+- **坐标与旋转映射**（`src/geometry.rs`、`src/scrcpy/control.rs`）：
+  - 与桌面端完全一致的 `computeStreamSize(1440, 3168, 1056) = (480, 1056)`（16 像素对齐，长边 ≤1056，横屏自动变为 `1056×480`）。
+  - 模型返回编码帧像素坐标，映射到物理像素：`px = vx * physW / videoW`，`py = vy * physH / videoH`（1440×3168 ↔ 480×1056 为精确 3 倍关系）。
+  - 监听 `DisplayManager.DisplayListener.onDisplayChanged`，旋转变化时通过 `VirtualDisplay.resize(w, h, densityDpi)` + `setSurface()` 更新采屏尺寸并重置虚拟光标，避免复用已释放的 `VirtualDisplay`。
 
 ## 3. 逐项关键技术问题实测记录
 
 ### 3.1 MediaProjection 采屏（Android 16 / API 36）
 
-（实测数据与截图待补充）
+1. **授权弹窗与整屏/单应用**：
+   - 调用 `createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())` 后，系统弹出「要开始使用 Skyphone Overlay 录制或投放吗？」，默认选中「整个屏幕」，点击「开始」后生效（截图 `android_overlay_08_mp_consent.png`）。
+   - 若使用不带参数的 `createScreenCaptureIntent()`，系统默认提供「单个应用 / 整个屏幕」选择；单应用采集在切出目标应用后会停止产出有效画面，不适合跨应用手机助手场景。
+2. **前台服务与 Callback 时序**：
+   - 未获得录屏授权前展示悬浮球使用 `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`；拿到 `RESULT_OK` 后、调用 `getMediaProjection()` 前切换为 `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`，并在 `createVirtualDisplay()` 前注册 `MediaProjection.Callback`。
+3. **单次令牌限制（实测崩溃证据与修复）**：
+   - Android 16 严格禁止在同一 `MediaProjection` 实例上再次调用 `createVirtualDisplay()`（即使先 `release()` 旧 `VirtualDisplay`）。实测在画面切换触发尺寸重建时抛出：
+     `java.lang.SecurityException: Don't re-use the resultData to retrieve the same projection instance... Don't take multiple captures by invoking MediaProjection#createVirtualDisplay multiple times on the same instance.`
+   - 修复：横竖屏/尺寸变化改用 `VirtualDisplay.resize()` + `VirtualDisplay.setSurface()`，保留同一 `VirtualDisplay`；停止会话后再开始新会话必须重新走系统授权弹窗。
+4. **锁屏 / 熄屏 / 状态栏指示**：
+   - 状态栏持续显示绿色录屏胶囊指示；锁屏密码页（`FLAG_SECURE`）与熄屏状态下无法获取正常画面（实测锁屏时 `screencap` 同样全黑）。纯 App 无 `shell` 权限，不能像 scrcpy 那样通过 `SurfaceControl.setDisplayPower` 在熄屏时唤醒背光。
+5. **`FLAG_SECURE` 与国产 ROM 隐私遮蔽**：
+   - 打开原型内置 `SecureTestActivity`（设置 `WindowManager.LayoutParams.FLAG_SECURE`）时，物理屏幕正常显示文字，但 MediaProjection 输出纯黑帧：PNG 仅 **4,522 字节**，平均亮度 `meanLuma=16.3`（即 YUV 黑电平 Y=16；证据 `android_overlay_capture_securepage_black.png`）。
+   - **ColorOS 特有隐私屏蔽**：实测进入系统「相册」时，ColorOS 弹出「应用内容已屏蔽——“相册”内容对方不可见」横幅，MediaProjection 画面同步变黑（截图 `android_overlay_18_task_typed.png`），需用户手动点击「解除屏蔽」。此类厂商隐私管控在纯安卓端无法通过代码绕过。
 
-已确认的实现约束：
-1. **前台服务时序**：Android 14+（含 Android 16）要求先拿到用户在 `createScreenCaptureIntent` 弹窗中的 `RESULT_OK`，随后以 `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION` 调用 `startForeground()`，再调用 `MediaProjectionManager.getMediaProjection()`；仅展示悬浮球而尚未授权录屏时改用 `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`，避免触发 `SecurityException`。
-2. **Callback 注册**：创建 `VirtualDisplay` 前必须先 `registerCallback(MediaProjection.Callback)`，系统停止录屏或用户从状态栏芯片停止时触发 `onStop()`。
-3. **整屏 vs 单应用**：`createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())` 请求默认整屏采集；不传 `MediaProjectionConfig` 时系统弹出「单个应用 / 整个屏幕」选择器。
-4. **单次授权生命周期**：Android 14+ 的录屏授权为单次令牌；主动 `VirtualDisplay.release()` 或 `MediaProjection.stop()` 后如需重新采屏，必须重新弹窗授权。断线重连时应尽量复用存活的 `VirtualDisplay`（仅重建 WebRTC PeerConnection）。
+### 3.2 悬浮窗是否会入画（四种模式实测对比）
 
-### 3.2 悬浮窗是否会入画
+直接对 `ProjectionCapturer` 送入 WebRTC 前的 `VideoFrame` 导出 PNG（480×1056）进行验证：
 
-（实测截图与四种模式对比待补充：自动隐藏 / 小悬浮球 / `FLAG_SECURE` / 穿透不拦截 + 悬浮球区域点击过滤）
+| 模式 | MediaProjection 画面表现 | 结论与建议 |
+| --- | --- | --- |
+| 展开控制面板 | 完整入画，遮挡中部约 40% 屏幕（`android_overlay_session_start_1797875977810.png`） | 实测模型曾尝试点击面板区域，被 `overlayBoundsProvider` 区域过滤拦截（日志 `overlayIgnored=1`）。现已在会话启动时自动收起面板。 |
+| 默认/小悬浮球（30dp） | 悬浮球入画（`android_overlay_session_start_1797876241610.png`） | 30dp 小球仅占屏幕边缘极小区域，配合 `FLAG_NOT_FOCUSABLE` 与落点过滤，空闲时可保留供用户随时唤出/停止。 |
+| `FLAG_SECURE` 悬浮球 | 隐藏球体图案，但在 ColorOS Android 16 的采屏画面中留下一块**纯黑小方块**（`android_overlay_capture_secureball.png`）；且开启后系统会拦截 shell 注入点击并对 `uiautomator` 隐藏该窗口 | 不推荐作为常规防入画手段：黑块仍遮挡下层 UI，且影响自动化调试。 |
+| **执行时自动隐藏（`AUTO_HIDE`，默认）** | 发送任务或收到 `computer.commands` 时立即 `collapse()` + `View.GONE` + `FLAG_NOT_TOUCHABLE`，MediaProjection 画面**完全无悬浮窗痕迹**（`android_overlay_capture_autohide_executing.png`） | **最佳方案**：动作执行期间画面干净，空闲 1.8s 后恢复 30dp 小悬浮球；紧急停止仍可通过通知栏「停止会话」按钮随时触发。 |
 
 ### 3.3 AccessibilityService 触控与中文输入注入
 
-（实测延迟、右键长按、`continueStroke`、双指 pinch、中文 `commitText`、受限设置步骤待补充）
+实测日志见 `android_overlay_selftest_log.txt` 与 `android_overlay_task_*_log.txt`：
 
-### 3.4 鉴权方案与网络条件
+- **点按 / 滑动 / 拖拽**：`dispatchGesture` 单指 60ms 点按实测耗时 **63–85ms**；模型下发的 `move → drag → move* → release` 序列缓冲为平滑 `Path` 后一次性派发，180ms 滑动实测 **185–191ms**，回执全部 `succeeded`。
+- **右键长按**：桌面端 Rust 目前忽略右键，本原型将 `computer.click(button="right")` 映射为 **600ms 长按**，自检实测 `tap(720,1584,600ms) -> completed=true in 616ms`。
+- **连续手势 `continueStroke`**：两段 `StrokeDescription(willContinue=true)` → `first.continueStroke(...)` 实测分别耗时 **164ms / 166ms**，均回调 `onCompleted`。适合需要跨批次实时控制的连续轨迹；但需注意两次 `dispatchGesture` 间隔过长会被系统取消（`onCancelled`）。
+- **双指缩放（多 Stroke）**：同一 `GestureDescription` 加入两条对称 `StrokeDescription` 做 pinch，Android 16 API 层返回 `completed=true in 270ms`；但目标 App 是否响应取决于其手势检测器与 ROM 触摸策略，可靠性仍不如 scrcpy 的底层多点 `InputManager` 注入。
+- **Back / Home / Recents**：`performGlobalAction` 注入耗时 **1–2ms**，真机闭环中模型多次通过 `key=HOME` / `key=BACK` 成功回桌面与返回。
+- **中文输入**：
+  - 优先调用 Android 13+ `AccessibilityService.inputMethod.currentInputConnection.commitText(text, 1, null)`（注意该 API 返回 `void`，不同于普通 `InputConnection` 的 `boolean`）。
+  - 当输入法连接未建立时，自动回退到聚焦 `EditText` 的 `AccessibilityNodeInfo.ACTION_SET_TEXT`，实测成功注入 `你好，Skyphone`（截图 `android_overlay_06_chinese_input.png`），无需修改系统剪贴板。
+- **无障碍服务重连**：调试中发现 `adb shell uiautomator dump` 及 USB 重插、`am force-stop` 会使服务短暂解绑（`unbound` → `connected`）。已在 `CommandExecutor` 执行前加入最长 **1.5s** 的重连等待；超时仍连接失败则如实回执 `status="failed", code="accessibility_not_connected"`，不静默成功。
+- **Android 13+ 侧载「受限制的设置」手动开启步骤**：
+  1. 系统「设置 → 应用 → 应用管理 → Skyphone Overlay」；
+  2. 点击右上角「⋮」菜单 →「允许受限制的设置」（按提示验证锁屏密码）；
+  3. 进入「设置 → 其他设置 → 无障碍 → Skyphone 触控注入」并开启；
+  4. 在「设置 → 特殊应用权限 → 悬浮窗」中找到 Skyphone Overlay 并开启「授予悬浮窗权限」（截图 `android_overlay_03_perm_overlay.png` / `04_perm_detail.png`）。
+  - **ColorOS 额外限制**：未开启开发者选项「禁止权限监控」时，`adb shell pm grant` 与 `adb shell appops set` 会抛 `SecurityException`；`settings put secure enabled_accessibility_services` 仍可用于调试授权。此外 ColorOS 的「安装增强防护」会在 `adb install` 时深度扫描 20–35 秒并需要解锁状态下确认。
+
+### 3.4 鉴权方案与真实网络条件
 
 - **原型调试期鉴权**：
-  - 桌面端 `skyphone` 凭证路径（`src/auth.rs`）：`$SKYPHONE_AUTH_FILE` 或 `~/.skyphone/auth.json`；Codex CLI 路径：`$CODEX_HOME/auth.json` 或 `~/.codex/auth.json`。本机初始检查时上述文件均不存在，由协调者提供了只读测试账号调试凭证（存放于仓库外 `/tmp/skydive-mumu/android_debug_auth.json`，权限 `0600`）。
-  - 导入方式：`adb push` 到 `/sdcard/Android/data/<pkg>/files/auth_import.json` → App 读取并写入私有目录 `files/auth.json` → **立即删除外部中转文件**。解析兼容扁平格式与 Codex `{"tokens":{...}}` 嵌套格式，并从 JWT claims 提取 `chatgpt_account_id` / `chatgpt_plan_type` / `exp`。
-  - 安全要求：token 绝不写入日志、报告、提交或 PR；`android/.gitignore` 已忽略 `*auth*.json`。
-- **真实网络条件实测**：
-  - 手机直连 `https://chatgpt.com/`：超时（8s 无响应，当前网络无法直连）。
-  - 调试期通过 `adb reverse tcp:7890 tcp:7890` + App 内可选 HTTP 代理 `http://127.0.0.1:7890`：`GET /realtime/sd` 返回 HTTP 405（方法应为 POST），耗时约 **0.38s**；带凭证握手探针到达服务端 transport 校验层（HTTP 400 `Only the webrtc transport is supported`），证明鉴权头与代理链路正常。
-  - **WebRTC 媒体是否走 HTTP 代理**：HTTP 代理（`CONNECT`）只承载 TCP/HTTPS 信令握手，**不转发 UDP**。Skydive 的 SDP answer 同时提供 UDP host/srflx 候选（如 `20.212.83.76:3478`）与 TCP 443 候选；实测手机直连 `ping 20.212.83.76` RTT 约 **141–219ms**（0% 丢包）。因此真实用户需要手机自身网络能够同时访问 `chatgpt.com`（HTTPS）与 OpenAI/Azure WebRTC 媒体地址（UDP 3478 或 TCP 443）；仅配置本机 HTTP 代理而不具备 WebRTC 媒体连通性时，会出现「握手 201 成功但 ICE 卡在 checking」的现象。
+  - 桌面端凭证路径（`src/auth.rs`）：`$SKYPHONE_AUTH_FILE` / `~/.skyphone/auth.json`；Codex CLI 路径：`$CODEX_HOME/auth.json` / `~/.codex/auth.json`（本机初始均无现成文件，由协调者提供只读测试账号调试文件 `/tmp/skydive-mumu/android_debug_auth.json`，权限 `0600`）。
+  - App 支持读取私有目录 `files/auth.json` 或 `files/debug_auth.json`，或从外部中转目录 `Android/data/<pkg>/files/auth_import.json` 导入到私有目录后**立即删除中转文件**。兼容扁平格式与 Codex `{"tokens":{...}}` 格式，自动从 JWT claims 解析 `chatgpt_account_id` / `chatgpt_plan_type` / `exp`；全程脱敏，绝不打印或提交 token。
+- **生产化鉴权设计建议**：
+  1. **手机端浏览器 OAuth（PKCE）**：复用仓库现有 `CLIENT_ID` 与 `https://auth.openai.com/oauth/authorize` + Custom Tab / App Links 回调，携带 `openid profile email offline_access`，拿到 `refresh_token` 后由 App 在本地安全存储（`EncryptedSharedPreferences` / Android Keystore）自动刷新 `access_token`。
+  2. **桌面端 `skyphone` 扫码/配对码导入**：桌面已登录时生成一次性短期配对码（或局域网二维码），手机端扫码后通过端到端加密通道把当前会话凭证安全下发到手机私有目录，避免用户在手机浏览器重复登录。
+- **网络实测与真实用户要求**：
+  - 测试机使用国内 5G 蜂窝网络，直连 `https://chatgpt.com/` **超时失败**；通过调试手段 `adb reverse tcp:7890 tcp:7890` + App 可选 HTTP 代理 `http://127.0.0.1:7890` 时，HTTPS 握手约 **0.38–0.53s** 返回 201。
+  - **关键限制：HTTP 代理只转发 TCP/HTTPS（`CONNECT`），不承载 WebRTC UDP 媒体**。Skydive answer 同时给出 UDP 3478（如 `20.184.36.134:3478`）与 TCP 443 候选，实测手机 5G 直连这些媒体地址成功（RTT ~100–176ms）。
+  - 因此真实用户需要手机网络同时具备：① 访问 `chatgpt.com` 的 HTTPS 能力；② 到 OpenAI/Azure WebRTC 媒体节点的 UDP（3478）或 TCP（443）直连/代理能力（如手机端支持 UDP 转发的代理工具或 TURN/TCP 443 回退）。
 
-## 4. 与电脑端（ADB + scrcpy）方案的系统限制与体验对比
+## 4. 稳定性问题修复与热功耗记录
+
+针对真机 logcat trace 定位的问题，本原型已全部修复并复测通过（详见提交历史）：
+1. **`SurfaceTextureHelper` 帧引用计数崩溃**：`SurfaceTextureHelper.startListening` 的 `VideoSink.onFrame` 借用帧并在返回后自动 `release()`；传入 `CapturerObserver.onFrameCaptured` 前必须先 `frame.retain()`，并在调用后配对 `frame.release()`，同时在 `stopCapture` 后丢弃迟到帧。修复后全程无 `FATAL`。
+2. **NTP 时间戳纪元差**：`input_video_capture_ntp_ms` 为 1900 纪元毫秒，需减去 `2_208_988_800_000L` 转换为 Unix 毫秒（首帧前服务端可能下发 `0`，已做非正数过滤）。
+3. **起编码率与帧率**：通过 `RtpSender.parameters.encodings[0]` 设置 `minBitrateBps=1_200_000`、`maxBitrateBps=2_500_000`、`maxFramerate=15`，编码初始化从默认 `300 / 60fps` 提升至 `1.2Mbps / 15fps`，消除低码率模糊与无效高帧率丢帧。
+4. **重复授权防抖**：`MainActivity` 增加 `captureRequestInFlight` 互斥锁，并在会话活跃时跳过重复录屏弹窗请求。
+5. **悬浮窗频繁 layout**：合并窗口状态更新并通过 `safeUpdateLayout()` 统一约束边界，避免无意义的重复 `updateViewLayout` 导致 `VRI handleResized abandoned`。
+6. **发热与功耗（重要产品权衡）**：真机连续采屏 + 硬编 + WebRTC 上行 + 120Hz 亮屏数分钟后，ColorOS 触发 `tempLevel=5` 温控并自动限制屏幕亮度（`OplusDisplayManagerServiceEnhance`）。生产化建议：
+   - 默认编码预算控制在 **480×1056 @ 10–15fps、1.2–2.0Mbps**，静止画面依靠 `VideoSource` 自动停帧；
+   - 非语音场景静音上行音轨；
+   - 长时间挂机任务建议降低屏幕亮度，并接入 `PowerManager.OnThermalStatusChangedListener` 在高温时动态降帧/降码率。
+
+## 5. 与电脑端（ADB + scrcpy）方案的系统限制与体验对比
 
 | 维度 | 电脑端（ADB + scrcpy-server） | 纯安卓端悬浮窗（MediaProjection + Accessibility） |
 | --- | --- | --- |
-| 运行依赖 | 需要电脑保持连接（USB / 无线 ADB） | 单手机独立运行 |
-| 采屏权限 | `shell` 权限创建虚拟屏，无每次弹窗 | 每次新采屏会话需用户手动确认系统录屏弹窗 |
-| 锁屏 / 熄屏 | scrcpy 可 `setDisplayPower` 控制背光并在锁屏注入 | 受系统电源与锁屏限制，熄屏/锁屏密码页画面被遮蔽或停止出帧 |
-| `FLAG_SECURE` 页面 | 同样黑屏（Android 安全策略） | 同样黑屏（实测锁屏 PIN 页 `screencap` 全黑） |
-| 触控注入 | `InputManager.injectInputEvent`（`shell` 级，支持多指、精确按键码、剪贴板同步） | `AccessibilityService.dispatchGesture`（异步回调、存在手势被打断/取消场景，多指依赖 ROM 兼容性） |
-| 文字输入 | 剪贴板 + `KEYCODE_PASTE` 或逐段注入 | Android 13+ `AccessibilityService.inputMethod.commitText` 原生支持中文，无需改剪贴板；无焦点输入框时退化为 `ACTION_SET_TEXT` |
-| 系统按键 | 任意 Android KeyCode | Back / Home / Recents / Notifications 走 `performGlobalAction`；Enter/删除走 `InputConnection` |
-| 国产 ROM 限制 | ColorOS 需手动开「USB 模拟点击 / 禁止权限监控」且 `adb install` 拦截需人工确认 | 无需 USB 安全开关，但侧载 APK 首次开启无障碍需手动解除「受限制的设置」，且厂商后台保活策略可能杀进程 |
-| 悬浮窗干扰 | 无本机悬浮层入画问题 | 默认整屏采集会拍到自身悬浮窗，需自动隐藏 / 排除 / 区域过滤 |
+| 运行依赖 | 需要电脑保持连接（USB / 无线 ADB） | 单手机独立运行，随时随地可用 |
+| 采屏授权 | `shell` 权限，无每次弹窗 | 每次新采屏会话需用户手动确认系统录屏弹窗 |
+| 锁屏 / 熄屏 | 可控制背光、锁屏下仍可注入 | 熄屏停止出帧，锁屏密码页黑屏，无法自动唤醒 |
+| 隐私页面 | `FLAG_SECURE` 黑屏 | `FLAG_SECURE` 黑屏 + ColorOS 相册等敏感应用额外屏蔽 |
+| 触控注入 | `InputManager.injectInputEvent`（原生多点触控、任意 KeyCode、剪贴板读写） | `dispatchGesture` 异步派发（单指可靠，多指受 ROM/App 限制；全局按键仅限 Back/Home/Recents 等） |
+| 文字输入 | 剪贴板 + `KEYCODE_PASTE` | `inputMethod.commitText` / `ACTION_SET_TEXT` 原生支持中英文，不污染剪贴板 |
+| 悬浮窗干扰 | 无本机 UI 入画问题 | 需自动隐藏（`View.GONE`）+ 小悬浮球落点过滤 |
+| 首次配置门槛 | 需开启 USB 调试及国产 ROM「USB 模拟点击 / 禁止权限监控」 | 无需电脑，但侧载需手动解除「受限制的设置」并开启三项权限 |
 
-## 5. 生产化架构选型：纯 Kotlin vs Kotlin 壳 + Rust 核心
+## 6. 生产化架构选型：纯 Kotlin vs Kotlin 壳 + Rust 核心
 
-### 5.1 原型阶段：纯 Kotlin（本原型采用）
+### 6.1 原型阶段：纯 Kotlin（本原型采用，验证最快）
 
-- **优势**：
-  - 无需 rustup / Android NDK 交叉编译工具链，单机 JDK 21 + Android SDK 即可 `./gradlew assembleDebug` 出包。
-  - `MediaProjection`、`WindowManager`、`AccessibilityService`、`MediaCodec` 本来就是 Android Framework API，Kotlin 直接调用没有 JNI 边界开销。
-  - `org.webrtc`（如 `io.getstream:stream-webrtc-android:1.3.10`，已适配 16KB page size）内置硬件 `MediaCodec` 编码器与 `JavaAudioDeviceModule`（Opus 上行 + 语音下行播放），视频帧通过 `SurfaceTexture` 以 GPU `TextureBuffer` 零拷贝送入编码器。
-- **代价**：
-  - 与桌面端 Rust 的 Skydive 协议、命令解析、几何映射、重连状态机存在两份实现，需要测试保证协议一致性。
+- 单机 JDK 21 + Android SDK 36 + Gradle 8.11.1 + AGP 8.9.1 即可 `./gradlew assembleDebug` 出包，无需 rustup / NDK 交叉编译。
+- `MediaProjection`、`WindowManager`、`AccessibilityService`、`VirtualDisplay` 均为 Android Framework API，Kotlin 调用最直接。
+- `io.getstream:stream-webrtc-android:1.3.10`（`org.webrtc` 包）内置高通/联发科硬编 H.264、`JavaAudioDeviceModule`（Opus 上下行与硬件回声消除）且已适配 Android 15/16 的 16KB page size，GPU `TextureBuffer` 零拷贝送编。
 
-### 5.2 生产化建议：Kotlin UI/系统层 + Rust 共享协议与会话核心（渐进演进）
+### 6.2 生产化建议：Kotlin 平台壳 + Rust 共享协议/状态机（渐进演进）
 
-推荐分两步走：
-1. **近期（验证与快速迭代）**：保持纯 Kotlin 端完整可用，把协议 schema / 坐标映射单测与 `src/skydive/` 对齐（本原型已补充 `GeometryTest`）。
-2. **中期（产品化统一）**：采用「Kotlin 壳 + Rust 核心」混合架构：
-   - **Kotlin 层**只负责 Android 平台专有能力：悬浮窗 UI、权限引导、`MediaProjection` 生命周期、`VirtualDisplay` → `SurfaceTexture` 帧回调、`AccessibilityService` 手势与 `InputMethod` 注入、前台服务通知。
-   - **Rust 核心层**（复用 `src/skydive/events.rs`、`src/skydive/handshake.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 暴露：握手报文构造、DataChannel 事件流解析、命令状态机、坐标映射与自适应码率/断线重连策略。
-   - **不建议强行在 Android 上复用桌面端纯 Rust `webrtc-rs` 协议栈做编解码与音频采集**：Android 硬编 `MediaCodec`、硬件 AEC/NS 麦克风采集（`AudioRecord` / AAudio）和系统音频路由在 `org.webrtc` 原生 Android 模块中成熟度远高于在移动端自行桥接 `webrtc-rs`；混合方案应让 `org.webrtc` 管媒体传输，让 Rust 管协议与状态机。
+1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（已含 `GeometryTest`、`SkydiveProtocolTest`）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）和坐标映射。
+2. **中长期**：采用「Kotlin UI/系统层 + Rust 核心」混合架构：
+   - **Kotlin 层**专注平台能力：悬浮窗产品级 UI、权限引导、`MediaProjection`/`VirtualDisplay` 帧生产、`AccessibilityService` 动作执行、前台服务与热管理。
+   - **Rust 层**（复用 `src/skydive/handshake.rs`、`src/skydive/events.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 统一负责：握手构造、OAuth 刷新、DataChannel 事件解析与命令状态机、NTP/几何换算、断线重连与自适应码率策略，避免双端协议漂移。
+   - **媒体传输层继续交给 `org.webrtc`**，不建议在 Android 上强行用 `webrtc-rs` 替换原生硬编与音频采集模块。
 
-## 6. 真机实测数据与证据索引
+## 7. 真机实测证据索引（`/tmp/skydive-mumu/android_overlay_*`）
 
-（构建、安装、Skydive 闭环延迟、悬浮窗入画、长按、中文输入、返回/Home 手势的实测结果与 `/tmp/skydive-mumu/android_overlay_*` 证据路径待实测完成后更新。）
+所有截图与日志均已脱敏，不含任何 token 或 cookie：
+
+- 权限引导与配置：`android_overlay_02_onboarding.png`、`android_overlay_03_perm_overlay.png`、`android_overlay_04_perm_detail.png`、`android_overlay_05_configured.png`
+- 悬浮球与展开面板：`android_overlay_07_panel_expanded.png`、`android_overlay_14_home_active.png`
+- Android 16 录屏授权弹窗：`android_overlay_08_mp_consent.png`
+- 中文输入注入：`android_overlay_06_chinese_input.png`
+- 悬浮窗入画对比（MediaProjection 原始 480×1056 帧）：
+  - 面板入画：`android_overlay_session_start_1797875977810.png`
+  - 悬浮球入画：`android_overlay_session_start_1797876241610.png`
+  - `FLAG_SECURE` 黑块：`android_overlay_capture_secureball.png`
+  - 执行时自动隐藏（无入画）：`android_overlay_capture_autohide_executing.png`
+- `FLAG_SECURE` 测试页全黑帧：`android_overlay_capture_securepage_black.png`（4.5KB，meanLuma=16.3）
+- ColorOS 相册隐私屏蔽：`android_overlay_18_task_typed.png`
+- Skydive 任务完成截图：
+  - `sd-fast` 打开设置：`android_overlay_21_after_task_sdfast.png`
+  - `sd-ultrafast` 打开相机：`android_overlay_22_after_task_ultrafast.png`
+- 脱敏 logcat 摘要：
+  - 首轮完整建联与 18 步动作：`android_overlay_session1_log.txt`
+  - `sd-fast` 任务：`android_overlay_task_sdfast_log.txt`
+  - `sd-ultrafast` 任务：`android_overlay_task_ultrafast_log.txt`
+  - 手势自检（长按 / continueStroke / pinch / Back / Home）：`android_overlay_selftest_log.txt`

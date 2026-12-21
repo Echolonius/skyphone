@@ -183,6 +183,7 @@ class ProjectionCapturer(
     }
 
     private fun onNewFrame(frame: VideoFrame) {
+        if (!capturing) return
         val count = framesCaptured.incrementAndGet()
         val nowMs = SystemClock.elapsedRealtime()
         lastFrameAtMs = nowMs

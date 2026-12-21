@@ -114,8 +114,14 @@ class OverlayController(
     }
 
     fun setStatus(next: SessionStatus) {
+        val wasActive = status != SessionStatus.DISCONNECTED && status != SessionStatus.ERROR
+        val isActive = next != SessionStatus.DISCONNECTED && next != SessionStatus.ERROR
         status = next
         root.post {
+            if (!isActive && executingHide) {
+                executingHide = false
+                root.visibility = View.VISIBLE
+            }
             if (::statusBadge.isInitialized) {
                 statusBadge.text = next.label
                 val color = when (next) {
@@ -127,11 +133,7 @@ class OverlayController(
                 }
                 statusBadge.setTextColor(Color.parseColor(color))
                 if (expanded) {
-                    startStopBtn.text = if (next == SessionStatus.DISCONNECTED || next == SessionStatus.ERROR) {
-                        "开始会话"
-                    } else {
-                        "停止会话"
-                    }
+                    startStopBtn.text = if (isActive) "停止会话" else "开始会话"
                 }
                 ballView.text = when (next) {
                     SessionStatus.EXECUTING -> "●"
@@ -140,6 +142,13 @@ class OverlayController(
                     SessionStatus.ERROR -> "!"
                     SessionStatus.DISCONNECTED -> "S"
                 }
+            }
+            if (isActive && !wasActive && expanded) {
+                collapse()
+            } else if (!expanded && wasActive != isActive) {
+                applyBallSize()
+                applyModeFlags()
+                safeUpdateLayout()
             }
         }
     }
@@ -155,11 +164,11 @@ class OverlayController(
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 root.visibility = View.GONE
-                if (attached) wm.updateViewLayout(root, layoutParams)
+                safeUpdateLayout()
             } else {
                 root.visibility = View.VISIBLE
                 applyModeFlags()
-                if (attached) wm.updateViewLayout(root, layoutParams)
+                safeUpdateLayout()
             }
         }
     }
@@ -172,7 +181,7 @@ class OverlayController(
             if (expanded && next != OverlayMode.AUTO_HIDE) collapse()
             applyModeFlags()
             applyBallSize()
-            if (attached) wm.updateViewLayout(root, layoutParams)
+            safeUpdateLayout()
             onModeChanged(next)
             OverlayLog.i("Overlay mode -> ${next.label}")
         }
@@ -184,12 +193,13 @@ class OverlayController(
         root.getLocationOnScreen(out)
         val w = if (root.width > 0) root.width else layoutParams.width
         val h = if (root.height > 0) root.height else layoutParams.height
-        return Rect(out[0] - dp(6), out[1] - dp(6), out[0] + w + dp(6), out[1] + h + dp(6))
+        return Rect(out[0] - dp(4), out[1] - dp(4), out[0] + w + dp(4), out[1] + h + dp(4))
     }
 
     fun expandPanel() {
         root.post {
             if (!attached || executingHide) return@post
+            if (expanded) return@post
             expanded = true
             root.removeAllViews()
             root.addView(panelView)
@@ -200,7 +210,7 @@ class OverlayController(
             layoutParams.flags = (layoutParams.flags and
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() and
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
-            wm.updateViewLayout(root, layoutParams)
+            safeUpdateLayout()
             setStatus(status)
             logView.text = OverlayLog.snapshot().takeLast(12).joinToString("\n")
         }
@@ -218,14 +228,34 @@ class OverlayController(
         root.addView(ballView)
         applyBallSize()
         applyModeFlags()
-        if (attached) wm.updateViewLayout(root, layoutParams)
+        safeUpdateLayout()
     }
 
+    private fun isSessionActive(): Boolean =
+        status != SessionStatus.DISCONNECTED && status != SessionStatus.ERROR
+
     private fun applyBallSize() {
-        val size = if (mode == OverlayMode.AUTO_HIDE) dp(48) else dp(30)
+        val mini = mode != OverlayMode.AUTO_HIDE || isSessionActive()
+        val size = if (mini) dp(30) else dp(48)
         layoutParams.width = size
         layoutParams.height = size
-        ballView.textSize = if (mode == OverlayMode.AUTO_HIDE) 16f else 9f
+        ballView.textSize = if (mini) 9f else 16f
+        val bounds = wm.maximumWindowMetrics.bounds
+        if (layoutParams.x + size > bounds.width()) {
+            layoutParams.x = (bounds.width() - size - dp(8)).coerceAtLeast(0)
+        }
+    }
+
+    private fun safeUpdateLayout() {
+        if (!attached) return
+        val bounds = wm.maximumWindowMetrics.bounds
+        if (layoutParams.width > 0) {
+            layoutParams.x = layoutParams.x.coerceIn(0, (bounds.width() - layoutParams.width).coerceAtLeast(0))
+        }
+        if (layoutParams.height > 0) {
+            layoutParams.y = layoutParams.y.coerceIn(0, (bounds.height() - layoutParams.height).coerceAtLeast(0))
+        }
+        runCatching { wm.updateViewLayout(root, layoutParams) }
     }
 
     private fun applyModeFlags() {

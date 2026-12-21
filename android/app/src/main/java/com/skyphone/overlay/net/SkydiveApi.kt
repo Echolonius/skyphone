@@ -20,7 +20,17 @@ data class HandshakeResult(
 object SkydiveApi {
     const val DEFAULT_SD_URL = "https://chatgpt.com/realtime/sd"
     const val DEFAULT_MODEL = "sd-fast"
+    const val ULTRAFAST_MODEL = "sd-ultrafast"
     const val USER_AGENT = "skyphone/0.1.0-android-overlay"
+
+    fun resolveModel(speedTier: String?, modelOverride: String? = null): String {
+        val overrideSlug = modelOverride?.trim().orEmpty()
+        if (overrideSlug.isNotEmpty()) return overrideSlug
+        return when (speedTier?.trim()?.lowercase()) {
+            "ultrafast", "fastest" -> ULTRAFAST_MODEL
+            else -> DEFAULT_MODEL
+        }
+    }
 
     fun buildClient(proxyUrl: String?): OkHttpClient {
         val builder = OkHttpClient.Builder()

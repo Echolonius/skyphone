@@ -12,7 +12,7 @@
 
 ```sh
 cd android
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -52,4 +52,5 @@ adb shell settings put secure accessibility_enabled 1
 - `capture/ProjectionCapturer.kt`：`MediaProjection` → `VirtualDisplay` → `SurfaceTextureHelper` → WebRTC `VideoFrame`，支持导出采屏 PNG 验证悬浮窗是否入画
 - `capture/Geometry.kt`：16 像素对齐、长边 ≤1056 的编码尺寸计算与物理/编码坐标映射
 - `webrtc/SkydiveRtcClient.kt`：SDP offer/answer 握手、H.264 `42e01f` 优先协商、`skydive_v1` DataChannel 协议与 RTC 统计
+- `net/SkydiveApi.kt`：握手报文与速度档位（Default `sd-fast` / Fastest `sd-ultrafast`），首页开发者区可切换并持久化到 `SharedPreferences`
 - `input/SkyAccessibilityService.kt` & `input/CommandExecutor.kt`：点按、右键长按（600ms）、滑动/拖拽、`continueStroke`、多指 pinch 实验、Back/Home/Recents、Android 13+ `AccessibilityService.inputMethod.commitText` 中文输入

@@ -53,6 +53,8 @@ class MainActivity : Activity() {
     private lateinit var singleAppCheck: CheckBox
     private lateinit var logText: TextView
     private var pendingInitialText: String? = null
+    @Volatile
+    private var captureRequestInFlight: Boolean = false
 
     private val logListener: (String) -> Unit = {
         runOnUiThread {
@@ -66,6 +68,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_CAPTURE) return
+        captureRequestInFlight = false
         if (resultCode == RESULT_OK && data != null) {
             capturePermStatus.text = "录屏授权：已授予（本次会话有效）"
             capturePermStatus.setTextColor(Color.parseColor("#15803D"))
@@ -217,6 +220,18 @@ class MainActivity : Activity() {
         }
         root.addView(endpointEdit)
 
+        val fastestCheck = CheckBox(this).apply {
+            text = "Fastest 模式（model=sd-ultrafast，额度消耗最高 10×）"
+            textSize = 12f
+            setTextColor(Color.parseColor("#27272A"))
+            isChecked = prefs.getString("speed_tier", "default") == "ultrafast"
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putString("speed_tier", if (checked) "ultrafast" else "default").apply()
+                OverlayLog.i("Speed tier -> ${if (checked) "ultrafast (sd-ultrafast)" else "default (sd-fast)"}")
+            }
+        }
+        root.addView(fastestCheck)
+
         root.addView(primaryButton("保存网络配置并显示悬浮球") {
             prefs.edit()
                 .putString("http_proxy", proxyEdit.text.toString().trim())
@@ -305,6 +320,11 @@ class MainActivity : Activity() {
     }
 
     private fun requestScreenCapture() {
+        if (captureRequestInFlight) {
+            OverlayLog.w("录屏授权弹窗已在显示中，忽略重复请求")
+            return
+        }
+        captureRequestInFlight = true
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val intent = if (singleAppCheck.isChecked) {
             OverlayLog.i("Launching MediaProjection consent (system default / single-app chooser)")

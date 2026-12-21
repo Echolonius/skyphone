@@ -42,7 +42,9 @@ class CommandExecutor(
             val (ok, code, detail) = executeOne(u.command)
             val injectMs = SystemClock.elapsedRealtime() - t0
             val totalMs = SystemClock.elapsedRealtime() - receivedAtMs
-            val ntpAge = u.inputVideoCaptureNtpMs?.let { System.currentTimeMillis() - (it - 2_208_988_800_000L) }
+            val ntpAge = u.inputVideoCaptureNtpMs?.takeIf { it > 2_208_988_800_000L }?.let {
+                System.currentTimeMillis() - (it - 2_208_988_800_000L)
+            }
             val cmdType = u.command.optString("type")
             if (ok) {
                 actionsExecuted.incrementAndGet()
@@ -71,7 +73,7 @@ class CommandExecutor(
     private data class Outcome(val ok: Boolean, val code: String? = null, val detail: String = "")
 
     private suspend fun executeOne(cmd: JSONObject): Outcome {
-        val service = SkyAccessibilityService.instance
+        val service = awaitAccessibilityService()
             ?: return Outcome(false, "accessibility_not_connected")
         val geo = Geometry.current(context)
         if (!cursorInitialized || geo.rotation != lastRotation) {
@@ -266,6 +268,20 @@ class CommandExecutor(
             "computer.wait" -> Outcome(true, detail = "wait")
             else -> Outcome(true, detail = "unsupported_noop")
         }
+    }
+
+    private suspend fun awaitAccessibilityService(): SkyAccessibilityService? {
+        SkyAccessibilityService.instance?.let { return it }
+        val deadline = SystemClock.elapsedRealtime() + 1500L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            delay(100L)
+            SkyAccessibilityService.instance?.let {
+                OverlayLog.i("AccessibilityService reconnected before command execution")
+                return it
+            }
+        }
+        OverlayLog.e("AccessibilityService not connected after 1500ms wait")
+        return null
     }
 
     private fun coordValue(v: Any?): Double? {
