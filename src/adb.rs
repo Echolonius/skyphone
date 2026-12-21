@@ -642,11 +642,14 @@ mod tests {
         assert_eq!(d.effective(), Some(480));
 
         let out = "List of devices attached\n\
-                   cd198c0  device usb:34603008X product:PHY110 model:PHY110 device:OP565FL1\n\
+                   usb-device-1  device usb:0 product:PHY110 model:PHY110 device:generic\n\
                    emulator-5554 offline\n\
                    abc123 unauthorized\n\
                    127.0.0.1:5555 device product:emu\n\n";
-        assert_eq!(parse_adb_devices(out), vec!["cd198c0", "127.0.0.1:5555"]);
+        assert_eq!(
+            parse_adb_devices(out),
+            vec!["usb-device-1", "127.0.0.1:5555"]
+        );
     }
 }
 

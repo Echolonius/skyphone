@@ -384,7 +384,7 @@ mod tests {
             speed: crate::cli::SpeedTier::Default,
             model: None,
         };
-        let r = up_to_run_args(&base, "cd198c0");
+        let r = up_to_run_args(&base, "usb-device-1");
         assert!(r.voice);
         assert!(!r.once);
 
@@ -392,13 +392,13 @@ mod tests {
         text_task.text = Some("open settings".into());
         text_task.once = true;
         text_task.max_duration = Some(60.0);
-        let r = up_to_run_args(&text_task, "cd198c0");
+        let r = up_to_run_args(&text_task, "usb-device-1");
         assert!(!r.voice);
         assert!(r.once);
         assert_eq!(r.max_duration, Some(60.0));
-        assert_eq!(r.device, Some(vec!["cd198c0".to_owned()]));
+        assert_eq!(r.device, Some(vec!["usb-device-1".to_owned()]));
 
-        let mut fast = up_to_run_args(&text_task, "cd198c0");
+        let mut fast = up_to_run_args(&text_task, "usb-device-1");
         fast.speed = crate::cli::SpeedTier::Ultrafast;
         fast.model = Some("sd-ultrafast".into());
         assert_eq!(fast.speed, crate::cli::SpeedTier::Ultrafast);

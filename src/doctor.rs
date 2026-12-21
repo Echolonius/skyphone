@@ -1090,7 +1090,7 @@ mod tests {
     #[test]
     fn parses_forwards_and_classifies_device_residue_and_lock() {
         let parsed = parse_forward_list(
-            "cd198c0 tcp:50123 localabstract:scrcpy_00000001\ncd198c0 tcp:50200 tcp:8080\n\n",
+            "usb-device-1 tcp:50123 localabstract:scrcpy_00000001\nusb-device-1 tcp:50200 tcp:8080\n\n",
         );
         assert_eq!(parsed.len(), 2);
         let scrcpy = scrcpy_forward_entries(&parsed);
@@ -1098,15 +1098,15 @@ mod tests {
         assert_eq!(scrcpy[0].local, "tcp:50123");
 
         let leftover =
-            classify_device_state("cd198c0", None, &["1234".into()], &scrcpy, None, false);
+            classify_device_state("usb-device-1", None, &["1234".into()], &scrcpy, None, false);
         assert_eq!(leftover.status, CheckStatus::Warn);
         assert_eq!(
             leftover.fix.as_deref(),
-            Some("skyphone doctor --fix --device cd198c0")
+            Some("skyphone doctor --fix --device usb-device-1")
         );
 
         let locked = classify_device_state(
-            "cd198c0",
+            "usb-device-1",
             Some(ScreenState {
                 wakefulness: Wakefulness::Awake,
                 display_on: true,
@@ -1120,13 +1120,19 @@ mod tests {
         assert_eq!(locked.status, CheckStatus::Warn);
         assert!(locked.message.contains("locked"));
 
-        let managed =
-            classify_device_state("cd198c0", None, &["1234".into()], &scrcpy, Some(99), false);
+        let managed = classify_device_state(
+            "usb-device-1",
+            None,
+            &["1234".into()],
+            &scrcpy,
+            Some(99),
+            false,
+        );
         assert_eq!(managed.status, CheckStatus::Ok);
         assert!(managed.message.contains("pid 99"));
 
         let clean = classify_device_state(
-            "cd198c0",
+            "usb-device-1",
             Some(ScreenState {
                 wakefulness: Wakefulness::Awake,
                 display_on: true,
@@ -1167,11 +1173,11 @@ mod tests {
         let script = r#"#!/bin/sh
 case "$*" in
   *"start-server"*) exit 0 ;;
-  *"devices -l"*) printf "List of devices attached\ncd198c0 device product:PHY110 model:PHY110\n" ;;
+  *"devices -l"*) printf "List of devices attached\nusb-device-1 device product:PHY110 model:PHY110\n" ;;
   *"__BRAND__"*) printf "__BRAND__\nOPPO\n__MODEL__\nPHY110\n__ANDROID__\n15\n__SIZE__\nPhysical size: 1440x3168\n__DENSITY__\nPhysical density: 640\n" ;;
   *"__POWER__"*) printf "__POWER__\nmWakefulness=Awake\nDisplay Power: state=ON\n__LOCK__\nisKeyguardShowing=false\n" ;;
   *"pidof"*) printf "" ;;
-  *"forward --list"*) printf "cd198c0 tcp:50123 localabstract:scrcpy_deadbeef\n" ;;
+  *"forward --list"*) printf "usb-device-1 tcp:50123 localabstract:scrcpy_deadbeef\n" ;;
   *"forward --remove"*) exit 0 ;;
   *) exit 0 ;;
 esac

@@ -20,7 +20,7 @@ const FIXED_NOW_MS: f64 = 1_800_000_000_000.0;
 
 fn android_device() -> DeviceSummary {
     DeviceSummary {
-        id: "cd198c0".to_owned(),
+        id: "device-serial".to_owned(),
         platform: "android".to_owned(),
         name: "PHY110".to_owned(),
         detail: "Android 15 · USB".to_owned(),
@@ -105,7 +105,7 @@ fn build_state(scenario: &str, bundle: &LocaleBundle) -> crate::view::DesktopSta
         ];
         localize_devices(&mut devices, bundle);
         snap.devices = devices;
-        snap.selected_device = Some("cd198c0".to_owned());
+        snap.selected_device = Some("device-serial".to_owned());
         snap.phase = AppPhase::DeviceFound;
     }
 

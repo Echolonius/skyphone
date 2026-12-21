@@ -1,5 +1,5 @@
 //! Opt-in safe real-device test (ignored by default in CI):
-//! `SKYPHONE_TEST_SERIAL=cd198c0 cargo test --test real_device -- --ignored --nocapture`
+//! `SKYPHONE_TEST_SERIAL=<device-serial> cargo test --test real_device -- --ignored --nocapture`
 //!
 //! Uses a local mock `/realtime/sd` WebRTC answerer and synthetic credentials only.
 //! Simulates a stream drop by removing `adb forward` (never unplugs USB).

@@ -216,7 +216,10 @@ mod tests {
 
     #[test]
     fn connection_kind_and_default_tiers() {
-        assert_eq!(ConnectionKind::from_serial("cd198c0"), ConnectionKind::Usb);
+        assert_eq!(
+            ConnectionKind::from_serial("usb-device-1"),
+            ConnectionKind::Usb
+        );
         assert_eq!(
             ConnectionKind::from_serial("192.168.1.10:5555"),
             ConnectionKind::Wireless

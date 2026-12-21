@@ -464,9 +464,9 @@ mod tests {
     #[test]
     fn parses_json_and_plain_pid_files() {
         let log = Path::new("/tmp/x.log");
-        let plain = parse_pid_record("  4242\n", "cd198c0", log).unwrap();
+        let plain = parse_pid_record("  4242\n", "device-serial", log).unwrap();
         assert_eq!(plain.pid, 4242);
-        assert_eq!(plain.serial, "cd198c0");
+        assert_eq!(plain.serial, "device-serial");
         assert_eq!(plain.log_path, log);
 
         let rec = DaemonRecord {
@@ -511,7 +511,7 @@ mod tests {
         };
         let forwarded = daemon_run_args(
             &args,
-            "cd198c0",
+            "device-serial",
             Path::new("/tmp/auth.json"),
             Some(Path::new("/opt/adb")),
             "https://chatgpt.com/realtime/sd",
@@ -529,7 +529,7 @@ mod tests {
                 assert!(r.voice);
                 assert_eq!(r.mic, MicSource::Phone);
                 assert!(r.uiautomator);
-                assert_eq!(r.device, Some(vec!["cd198c0".to_owned()]));
+                assert_eq!(r.device, Some(vec!["device-serial".to_owned()]));
             }
             _ => panic!("expected run"),
         }
@@ -538,7 +538,7 @@ mod tests {
         args.phone_audio = true;
         let default_mic_args = daemon_run_args(
             &args,
-            "cd198c0",
+            "device-serial",
             Path::new("/tmp/auth.json"),
             None,
             "https://x",
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn sanitizes_wireless_serials_for_filenames() {
-        assert_eq!(serial_file_stem("cd198c0"), "cd198c0");
+        assert_eq!(serial_file_stem("device-serial"), "device-serial");
         assert_eq!(serial_file_stem("127.0.0.1:16384"), "127.0.0.1_16384");
         assert_eq!(serial_file_stem("192.168.1.5:39127"), "192.168.1.5_39127");
         assert_eq!(serial_file_stem(""), "default");

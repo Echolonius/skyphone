@@ -750,7 +750,7 @@ mod tests {
             "/tmp/custom-auth.json",
             "run",
             "--device",
-            "cd198c0",
+            "usb-device-1",
             "--text",
             "open settings",
             "--voice",
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(cli.auth_file, Some(PathBuf::from("/tmp/custom-auth.json")));
         match cli.command {
             Command::Run(r) => {
-                assert_eq!(r.device, Some(vec!["cd198c0".to_owned()]));
+                assert_eq!(r.device, Some(vec!["usb-device-1".to_owned()]));
                 assert_eq!(r.text.as_deref(), Some("open settings"));
                 assert!(r.voice);
                 assert_eq!(r.max_long_edge, 1056);
@@ -904,7 +904,7 @@ mod phase1_tests {
             "nav",
             "recents",
             "--device",
-            "cd198c0",
+            "usb-device-1",
             "--display",
             "1",
         ])
@@ -1009,7 +1009,8 @@ mod phase2_tests {
             })
         ));
 
-        let cli = Cli::try_parse_from(["skyphone", "open", "微信", "--device", "cd198c0"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["skyphone", "open", "微信", "--device", "usb-device-1"]).unwrap();
         assert!(matches!(cli.command, Command::Open(OpenArgs { app, .. }) if app == "微信"));
 
         let cli = Cli::try_parse_from([
