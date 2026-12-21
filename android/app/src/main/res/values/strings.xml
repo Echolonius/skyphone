@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Skyphone Overlay</string>
+    <string name="accessibility_service_label">Skyphone 触控注入</string>
+    <string name="accessibility_service_description">用于在本机执行 Skydive 模型返回的点按、长按、滑动、返回/Home 与文字输入动作。</string>
+</resources>
