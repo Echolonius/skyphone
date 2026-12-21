@@ -27,21 +27,21 @@ object OverlayLog {
     }
 
     fun i(msg: String) {
-        emit("I", msg)
-        Log.i(TAG, sanitize(msg))
+        val safe = emit("I", msg)
+        runCatching { Log.i(TAG, safe) }
     }
 
     fun w(msg: String) {
-        emit("W", msg)
-        Log.w(TAG, sanitize(msg))
+        val safe = emit("W", msg)
+        runCatching { Log.w(TAG, safe) }
     }
 
     fun e(msg: String, t: Throwable? = null) {
-        emit("E", msg)
-        Log.e(TAG, sanitize(msg) + (t?.let { " (${it.javaClass.simpleName})" } ?: ""))
+        val safe = emit("E", msg)
+        runCatching { Log.e(TAG, safe + (t?.let { " (${it.javaClass.simpleName})" } ?: "")) }
     }
 
-    private fun emit(level: String, msg: String) {
+    private fun emit(level: String, msg: String): String {
         val safe = sanitize(msg)
         val line = synchronized(lines) {
             val entry = "${fmt.format(Date())} $level $safe"
@@ -50,6 +50,7 @@ object OverlayLog {
             entry
         }
         for (l in listeners) l(line)
+        return safe
     }
 
     fun addListener(l: (String) -> Unit) {

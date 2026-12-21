@@ -44,7 +44,8 @@
   - 视频轨 `video0` + 音频轨 `audio0` 共用 `stream0`；DataChannel `skydive_v1`（`ordered=true`）；`RtpTransceiver.setCodecPreferences` 将 H.264 `42e01f` 置顶，服务端 answer 确认协商为 `H264/90000` + `42e01f`。
   - 仅执行 `op == ""` 或 `"ready"` 的命令更新，忽略 `begin` / `delta` / `cancelled` / `cancel` 流式预览。
   - 回执格式：`{"type":"computer.command.results","event_id":"<uuid>","results":[{"command_id":"...","status":"succeeded","timestamp":<f64 unix ms>}]}`；失败时 `status="failed"` 且必须附带非空字符串 `code`（实测缺失 `code` 或传 `null` 会触发服务端 `invalid_event: Expected a valid computer-profile event`）。
-  - 对 `computer.label` / `computer.clear` 等桌面标注扩展命令，与 Rust 端 `ComputerCommand::Unknown` 行为保持一致（不执行本地动作、回执 `succeeded` 并记录 `unsupported_noop` 日志）；同时补充支持了真机日志中出现的 `computer.hold`（按拖拽起点处理）与 `computer.launch_app`。
+  - 对 `computer.label` / `computer.clear` 等桌面标注扩展命令，与 Rust 端 `ComputerCommand::Unknown` 行为保持一致（不执行本地动作、回执 `succeeded` 并记录 `unsupported_noop` 日志）；进一步将此类纯展示/光标/等待指令归类为非实体动作，跳过无障碍重连等待，空闲时不隐藏悬浮球或切换 `EXECUTING` 状态，也不触发帧重读；同时补充支持了真机日志中出现的 `computer.hold`（按拖拽起点处理）与 `computer.launch_app`。
+  - 回执真实性：实体按键（`ENTER` / `DEL` / `SPACE` / `TAB` / 方向键 / 单字符 / 全局键）与文本注入仅在底层实际处理时回执 `succeeded`；未找到输入目标或目标不支持该按键时如实回执 `status="failed"` 并附非空 `code`（如 `no_input_target`、`enter_not_handled`、`key_not_handled`、`global_back_failed`），不再把 `handled=false` 误报为成功。
 - **坐标与旋转映射**（`src/geometry.rs`、`src/scrcpy/control.rs`）：
   - 与桌面端完全一致的 `computeStreamSize(1440, 3168, 1056) = (480, 1056)`（16 像素对齐，长边 ≤1056，横屏自动变为 `1056×480`）。
   - 模型返回编码帧像素坐标，映射到物理像素：`px = vx * physW / videoW`，`py = vy * physH / videoH`（1440×3168 ↔ 480×1056 为精确 3 倍关系）。
@@ -89,9 +90,10 @@
 - **连续手势 `continueStroke`**：两段 `StrokeDescription(willContinue=true)` → `first.continueStroke(...)` 实测分别耗时 **164ms / 166ms**，均回调 `onCompleted`。适合需要跨批次实时控制的连续轨迹；但需注意两次 `dispatchGesture` 间隔过长会被系统取消（`onCancelled`）。
 - **双指缩放（多 Stroke）**：同一 `GestureDescription` 加入两条对称 `StrokeDescription` 做 pinch，Android 16 API 层返回 `completed=true in 270ms`；但目标 App 是否响应取决于其手势检测器与 ROM 触摸策略，可靠性仍不如 scrcpy 的底层多点 `InputManager` 注入。
 - **Back / Home / Recents**：`performGlobalAction` 注入耗时 **1–2ms**，真机闭环中模型多次通过 `key=HOME` / `key=BACK` 成功回桌面与返回。
-- **中文输入**：
+- **中文输入与 `ENTER` 无障碍回退**：
   - 优先调用 Android 13+ `AccessibilityService.inputMethod.currentInputConnection.commitText(text, 1, null)`（注意该 API 返回 `void`，不同于普通 `InputConnection` 的 `boolean`）。
-  - 当输入法连接未建立时，自动回退到聚焦 `EditText` 的 `AccessibilityNodeInfo.ACTION_SET_TEXT`，实测成功注入 `你好，Skyphone`（截图 `android_overlay_06_chinese_input.png`），无需修改系统剪贴板。
+  - 当输入法连接未建立（`currentInputConnection == null`）时，自动回退到聚焦 `EditText` 的 `AccessibilityNodeInfo.ACTION_SET_TEXT`，实测成功注入 `你好，Skyphone`（截图 `android_overlay_06_chinese_input.png`），无需修改系统剪贴板。
+  - **02:57:19 日志根因与修复**：OPPO 实测 `02:57:19.914 computer.text action_set_text -> ok` 后，`02:57:19.926 computer.press key=ENTER handled=false -> ok` 并未提交。原因是软键盘 IME 未向无障碍服务暴露 `currentInputConnection`，旧 `pressEnter()` 直接返回 `false`，而 `CommandExecutor` 对该分支硬编码 `Outcome(true)` 导致误报成功。修复后按序单次尝试：① `InputConnection.performEditorAction`（尊重 `IME_FLAG_NO_ENTER_ACTION`）或 `sendKeyEvent(KEYCODE_ENTER)`；② 无 IME 连接时，对当前输入聚焦（或 3 秒内刚成功 `ACTION_SET_TEXT` 的同一窗口匹配节点）可编辑节点执行 API 30+ `AccessibilityAction.ACTION_IME_ENTER`，多行非密码框可回退换行。任一机制成功即返回，不盲点坐标、不重复提交；均不支持时如实回执 `failed`（`enter_not_handled` / `no_input_target`），让模型改为点按屏幕提交按钮。`DEL` 回退同样跳过密码框，避免用掩码字符覆写密码。
 - **无障碍服务重连**：调试中发现 `adb shell uiautomator dump` 及 USB 重插、`am force-stop` 会使服务短暂解绑（`unbound` → `connected`）。已在 `CommandExecutor` 执行前加入最长 **1.5s** 的重连等待；超时仍连接失败则如实回执 `status="failed", code="accessibility_not_connected"`，不静默成功。
 - **Android 13+ 侧载「受限制的设置」手动开启步骤**：
   1. 系统「设置 → 应用 → 应用管理 → Skyphone Overlay」；
@@ -121,7 +123,11 @@
 3. **起编码率与帧率**：通过 `RtpSender.parameters.encodings[0]` 设置 `minBitrateBps=1_200_000`、`maxBitrateBps=2_500_000`、`maxFramerate=15`，编码初始化从默认 `300 / 60fps` 提升至 `1.2Mbps / 15fps`，消除低码率模糊与无效高帧率丢帧。
 4. **重复授权防抖**：`MainActivity` 增加 `captureRequestInFlight` 互斥锁，并在会话活跃时跳过重复录屏弹窗请求。
 5. **悬浮窗频繁 layout**：合并窗口状态更新并通过 `safeUpdateLayout()` 统一约束边界，避免无意义的重复 `updateViewLayout` 导致 `VRI handleResized abandoned`。
-6. **发热与功耗（重要产品权衡）**：真机连续采屏 + 硬编 + WebRTC 上行 + 120Hz 亮屏数分钟后，ColorOS 触发 `tempLevel=5` 温控并自动限制屏幕亮度（`OplusDisplayManagerServiceEnhance`）。生产化建议：
+6. **静屏低帧率与 `frameNtpAge` 排查（可证结论，未加全局拦截）**：
+   - 02:57 体验日志中 `02:57:16.700 fps=2 rtt=162ms`，随后 `02:57:17.664` 点按 `frameNtpAge=2047ms`（注入 75ms），之后恢复 13fps。对照此前多份独立会话日志（`02:26:20 fps=0.0 kbps=50 rtt=115ms`、`02:35:40 fps=0.0 kbps=271 rtt=164ms`、`02:34:56 fps=1.0 kbps=353 rtt=170ms`），低 `fps` 均出现在画面静止等待阶段，码率同步下降而 RTT 保持在正常区间（111–170ms），画面变化后即回升至 12–15fps，符合 SurfaceFlinger 静屏不产新帧 + WebRTC 无新帧可编的行为，而非网络阻塞。
+   - 反编译核对 `stream-webrtc-android:1.3.10` 的 `SurfaceTextureHelper.forceFrame()`：其实现仅置 `hasPendingTexture=true` 并调用 `updateTexImage()` 重读已有纹理，沿用 `surfaceTexture.getTimestamp()`，既不请求 SurfaceFlinger 重新合成，也不请求编码器 IDR。旧代码每批命令（含 `label`/`clear`）后无条件调用它，既会把重复纹理计入本地 `Capture FPS`，还可能刷新本地节流时间戳而丢掉紧随其后的真实新帧。
+   - 修复：`ProjectionCapturer` 按单调 `frame.timestampNs` 过滤重复纹理重读（不计入采集帧数、不占用投递节流窗口，旋转/重启时重置），统计中新增 `dup` 与 `frameAge`；仅在有实体动作成功的批次后才触发帧提示；RTC 统计同时输出 5 秒窗口 `avgFps` 与瞬时值 `fps`。未根据单例增加全局 `frameNtpAge` 点击拦截或限流。
+7. **发热与功耗（重要产品权衡）**：真机连续采屏 + 硬编 + WebRTC 上行 + 120Hz 亮屏数分钟后，ColorOS 触发 `tempLevel=5` 温控并自动限制屏幕亮度（`OplusDisplayManagerServiceEnhance`）。生产化建议：
    - 默认编码预算控制在 **480×1056 @ 10–15fps、1.2–2.0Mbps**，静止画面依靠 `VideoSource` 自动停帧；
    - 非语音场景静音上行音轨；
    - 长时间挂机任务建议降低屏幕亮度，并接入 `PowerManager.OnThermalStatusChangedListener` 在高温时动态降帧/降码率。
@@ -149,7 +155,7 @@
 
 ### 6.2 生产化建议：Kotlin 平台壳 + Rust 共享协议/状态机（渐进演进）
 
-1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（已含 `GeometryTest`、`SkydiveProtocolTest`）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）和坐标映射。
+1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重与采屏帧节流。
 2. **中长期**：采用「Kotlin UI/系统层 + Rust 核心」混合架构：
    - **Kotlin 层**专注平台能力：悬浮窗产品级 UI、权限引导、`MediaProjection`/`VirtualDisplay` 帧生产、`AccessibilityService` 动作执行、前台服务与热管理。
    - **Rust 层**（复用 `src/skydive/handshake.rs`、`src/skydive/events.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 统一负责：握手构造、OAuth 刷新、DataChannel 事件解析与命令状态机、NTP/几何换算、断线重连与自适应码率策略，避免双端协议漂移。

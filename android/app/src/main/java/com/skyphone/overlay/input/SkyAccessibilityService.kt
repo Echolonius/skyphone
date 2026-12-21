@@ -2,11 +2,12 @@ package com.skyphone.overlay.input
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.InputMethod
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Path
-import android.graphics.PointF
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,10 +19,21 @@ import android.view.inputmethod.EditorInfo
 import com.skyphone.overlay.OverlayLog
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
-class SkyAccessibilityService : AccessibilityService() {
+class SkyAccessibilityService : AccessibilityService(), InputBackend {
+
+    private data class TextTarget(
+        val packageName: String?,
+        val viewId: String?,
+        val bounds: ScreenBounds,
+        val atMs: Long,
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastTextTarget: TextTarget? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -31,6 +43,9 @@ class SkyAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         lastFocusedPackage = event?.packageName?.toString() ?: lastFocusedPackage
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastTextTarget = null
+        }
     }
 
     override fun onInterrupt() {
@@ -39,32 +54,34 @@ class SkyAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         if (instance === this) instance = null
+        lastTextTarget = null
         OverlayLog.w("AccessibilityService unbound")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        lastTextTarget = null
         super.onDestroy()
     }
 
-    suspend fun tap(x: Float, y: Float, durationMs: Long = 60L): Boolean {
+    override suspend fun tap(x: Float, y: Float, durationMs: Long): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         return dispatchStrokes(listOf(stroke), "tap(${x.toInt()},${y.toInt()},${durationMs}ms)")
     }
 
-    suspend fun swipe(points: List<PointF>, durationMs: Long): Boolean {
+    override suspend fun swipe(points: List<Pair<Float, Float>>, durationMs: Long): Boolean {
         if (points.isEmpty()) return false
         val path = Path().apply {
-            moveTo(points.first().x, points.first().y)
-            for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
+            moveTo(points.first().first, points.first().second)
+            for (i in 1 until points.size) lineTo(points[i].first, points[i].second)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         return dispatchStrokes(listOf(stroke), "swipe(pts=${points.size},${durationMs}ms)")
     }
 
-    suspend fun pinch(cx: Float, cy: Float, startHalfSpan: Float, endHalfSpan: Float, durationMs: Long = 260L): Boolean {
+    override suspend fun pinch(cx: Float, cy: Float, startHalfSpan: Float, endHalfSpan: Float, durationMs: Long): Boolean {
         val steps = 10
         val p1 = Path()
         val p2 = Path()
@@ -130,18 +147,19 @@ class SkyAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    fun globalBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun globalHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
-    fun globalRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
-    fun globalNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    override fun globalBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    override fun globalHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+    override fun globalRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    override fun globalNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
 
-    fun typeText(text: String): String {
-        if (text.isEmpty()) return "empty"
+    override fun typeText(text: String): String {
+        if (text.isEmpty()) return InputStatus.EMPTY
         runCatching {
             val ic = inputMethod?.currentInputConnection
             if (ic != null) {
                 ic.commitText(text, 1, null)
-                return "ime_commitText"
+                lastTextTarget = null
+                return InputStatus.IME_COMMIT_TEXT
             }
         }.onFailure {
             OverlayLog.w("commitText failed")
@@ -149,46 +167,69 @@ class SkyAccessibilityService : AccessibilityService() {
 
         val focused = findEditableFocus(rootInActiveWindow)
         if (focused != null) {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            }
-            val ok = runCatching { focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }
-                .getOrDefault(false)
-            focused.recycle()
-            if (ok) return "action_set_text"
+            val ok = setNodeText(focused, text)
+            if (ok) rememberTextTarget(focused)
+            recycle(focused)
+            if (ok) return InputStatus.ACTION_SET_TEXT
         }
 
         val target = focusedOrEditable(rootInActiveWindow)
         if (target != null) {
-            runCatching {
+            val pasted = runCatching {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("skyphone", text))
-                val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                target.recycle()
-                if (pasted) return "clipboard_paste"
+                target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             }.onFailure {
                 OverlayLog.w("clipboard paste failed")
+            }.getOrDefault(false)
+            if (pasted) rememberTextTarget(target)
+            recycle(target)
+            if (pasted) return InputStatus.CLIPBOARD_PASTE
+        }
+        return InputStatus.NO_INPUT_TARGET
+    }
+
+    override fun pressEnter(): String {
+        val im = runCatching { inputMethod }.getOrNull()
+        val ic = runCatching { im?.currentInputConnection }.getOrNull()
+        val options = runCatching { im?.currentInputEditorInfo?.imeOptions ?: 0 }.getOrDefault(0)
+        return dispatchEnter(
+            hasImeConnection = ic != null,
+            imeAction = options and EditorInfo.IME_MASK_ACTION,
+            imeNoEnterAction = (options and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0,
+            performImeAction = { action ->
+                runCatching { ic?.performEditorAction(action); true }.getOrDefault(false)
+            },
+            sendImeEnter = { sendImeKey(ic, KeyEvent.KEYCODE_ENTER) },
+            findNodeTarget = { withKeyTarget(::nodeEnterTarget) },
+        ).also { status ->
+            if (status != InputStatus.NO_INPUT_TARGET && status != InputStatus.UNHANDLED) {
+                lastTextTarget = null
             }
         }
-        return "no_input_target"
     }
 
-    fun pressEnter(): Boolean {
-        val ic = inputMethod?.currentInputConnection ?: return false
-        val editorInfo = inputMethod?.currentInputEditorInfo
-        val action = editorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-        if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
-            runCatching { ic.performEditorAction(action) }.onSuccess { return true }
+    override fun pressKeyCode(keyCode: Int): Boolean =
+        sendImeKey(inputMethod?.currentInputConnection, keyCode)
+
+    override fun backspace(): String {
+        val ic = inputMethod?.currentInputConnection
+        if (ic != null) {
+            if (runCatching { ic.deleteSurroundingText(1, 0); true }.getOrDefault(false)) {
+                return InputStatus.IME_DELETE
+            }
+            if (sendImeKey(ic, KeyEvent.KEYCODE_DEL)) return InputStatus.IME_KEYEVENT
         }
-        runCatching {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
-        }
-        return true
+        return withKeyTarget { node ->
+            if (node.isPassword) return@withKeyTarget InputStatus.UNHANDLED
+            val current = node.text?.toString().orEmpty()
+            if (current.isEmpty()) return@withKeyTarget InputStatus.NODE_EMPTY
+            if (setNodeText(node, dropLastCodePoint(current))) InputStatus.NODE_SET_TEXT else InputStatus.UNHANDLED
+        } ?: if (ic != null) InputStatus.UNHANDLED else InputStatus.NO_INPUT_TARGET
     }
 
-    fun pressKeyCode(keyCode: Int): Boolean {
-        val ic = inputMethod?.currentInputConnection ?: return false
+    private fun sendImeKey(ic: InputMethod.AccessibilityInputConnection?, keyCode: Int): Boolean {
+        if (ic == null) return false
         return runCatching {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
@@ -196,21 +237,94 @@ class SkyAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
-    fun backspace(): Boolean {
-        val ic = inputMethod?.currentInputConnection ?: return false
-        return runCatching {
-            ic.deleteSurroundingText(1, 0)
-            true
-        }.getOrElse {
-            pressKeyCode(KeyEvent.KEYCODE_DEL)
+    private fun setNodeText(node: AccessibilityNodeInfo, text: CharSequence): Boolean {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
+        return runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }
+            .getOrDefault(false)
+    }
+
+    private fun nodeEnterTarget(node: AccessibilityNodeInfo): NodeEnterTarget {
+        val actions = node.actionList
+        val hasImeEnter = actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }
+        val hasSetText = actions.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+        return NodeEnterTarget(
+            supportsImeEnter = hasImeEnter,
+            isMultiLine = node.isMultiLine,
+            isPassword = node.isPassword,
+            performImeEnter = {
+                runCatching { node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }
+                    .getOrDefault(false)
+            },
+            insertNewline = {
+                hasSetText && setNodeText(node, node.text?.toString().orEmpty() + "\n")
+            },
+        )
+    }
+
+    private inline fun <T> withKeyTarget(block: (AccessibilityNodeInfo) -> T): T? {
+        val root = rootInActiveWindow ?: return null
+        val target = resolveKeyTarget(root) ?: return null
+        return try {
+            if (target.isEditable && target.isEnabled && target.isVisibleToUser) block(target) else null
+        } finally {
+            recycle(target)
+        }
+    }
+
+    private fun resolveKeyTarget(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null) {
+            if (focused.isEditable) return focused
+            recycle(focused)
+        }
+        val recent = lastTextTarget ?: return null
+        if (SystemClock.elapsedRealtime() - recent.atMs > RECENT_TEXT_TARGET_MS) return null
+        if (recent.packageName != null && root.packageName?.toString() != recent.packageName) return null
+        return findMatchingEditable(root, recent)
+    }
+
+    private fun rememberTextTarget(node: AccessibilityNodeInfo) {
+        val rect = Rect()
+        runCatching { node.getBoundsInScreen(rect) }
+        lastTextTarget = TextTarget(
+            packageName = node.packageName?.toString(),
+            viewId = node.viewIdResourceName,
+            bounds = ScreenBounds(rect.left, rect.top, rect.right, rect.bottom),
+            atMs = SystemClock.elapsedRealtime(),
+        )
+    }
+
+    private fun findMatchingEditable(node: AccessibilityNodeInfo, target: TextTarget): AccessibilityNodeInfo? {
+        if (node.isEditable && node.isVisibleToUser) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val matches = if (target.viewId != null) {
+                node.viewIdResourceName == target.viewId
+            } else {
+                abs(rect.left - target.bounds.left) <= 24 && abs(rect.top - target.bounds.top) <= 24 &&
+                    abs(rect.right - target.bounds.right) <= 24 && abs(rect.bottom - target.bounds.bottom) <= 24
+            }
+            if (matches) {
+                @Suppress("DEPRECATION")
+                return AccessibilityNodeInfo.obtain(node)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findMatchingEditable(child, target)
+            recycle(child)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findEditableFocus(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (root == null) return null
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (focused != null && focused.isEditable) return focused
-        focused?.recycle()
+        if (focused != null) recycle(focused)
         return findFirstEditable(root)
     }
 
@@ -221,18 +335,26 @@ class SkyAccessibilityService : AccessibilityService() {
 
     private fun findFirstEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isEditable && node.isVisibleToUser) {
+            @Suppress("DEPRECATION")
             return AccessibilityNodeInfo.obtain(node)
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val found = findFirstEditable(child)
-            child.recycle()
+            recycle(child)
             if (found != null) return found
         }
         return null
     }
 
+    @Suppress("DEPRECATION")
+    private fun recycle(node: AccessibilityNodeInfo) {
+        node.recycle()
+    }
+
     companion object {
+        private const val RECENT_TEXT_TARGET_MS = 3_000L
+
         @Volatile
         var instance: SkyAccessibilityService? = null
             private set

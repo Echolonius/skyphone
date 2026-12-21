@@ -321,8 +321,15 @@ class OverlayController(
                     draft = it.toString()
                     updateSend()
                 }
-                setOnEditorActionListener { _, action, _ ->
-                    if (action == EditorInfo.IME_ACTION_SEND && send.isEnabled) send.performClick() else false
+                setOnEditorActionListener { _, action, event ->
+                    val enterUp = (action == EditorInfo.IME_ACTION_UNSPECIFIED || action == EditorInfo.IME_ACTION_NONE) &&
+                        event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP
+                    if ((action == EditorInfo.IME_ACTION_SEND || enterUp) && send.isEnabled && expanded) {
+                        send.performClick()
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
             input.isFocusableInTouchMode = true

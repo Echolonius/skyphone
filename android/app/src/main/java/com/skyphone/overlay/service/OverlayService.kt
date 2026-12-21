@@ -280,9 +280,12 @@ class OverlayService : Service() {
         executor = CommandExecutor(
             context = this,
             overlayBoundsProvider = { overlay?.currentBounds() },
-            onAfterAction = { cap.requestKeyFrameHint() },
+            onAfterAction = { cap.nudgeFrame() },
             onStopCommand = {
                 OverlayLog.i("Received computer.stop from model")
+                hideRunnable?.let { handler.removeCallbacks(it) }
+                hideRunnable = null
+                overlay?.setExecutingHidden(false)
                 setStatus(SessionStatus.CONNECTED)
             },
         )
@@ -307,7 +310,7 @@ class OverlayService : Service() {
             }
             is RtcEvent.SessionCreated -> {
                 setStatus(SessionStatus.CONNECTED)
-                capturer?.requestKeyFrameHint()
+                capturer?.nudgeFrame()
             }
             is RtcEvent.CommandBatch -> {
                 commandChannel.trySend(event.updates to event.receivedAtMs)
@@ -341,25 +344,41 @@ class OverlayService : Service() {
     private suspend fun processBatch(updates: List<RemoteCommandUpdate>, receivedAtMs: Long) {
         val ex = executor ?: return
         val rtc = rtcClient ?: return
-        lastCommandAtMs = SystemClock.elapsedRealtime()
-        hideRunnable?.let { handler.removeCallbacks(it) }
-        overlay?.setExecutingHidden(true)
-        setStatus(SessionStatus.EXECUTING)
-        val (results, _) = ex.executeBatch(updates, receivedAtMs)
-        if (rtcClient !== rtc) return
-        rtc.sendCommandResults(results)
-        OverlayLog.i(
-            "Acked ${results.size} results (batchAge=${SystemClock.elapsedRealtime() - receivedAtMs}ms, " +
-                "totalActions=${ex.actionsExecuted.get()}, overlayIgnored=${ex.overlayClicksIgnored.get()})",
-        )
-        val runnable = Runnable {
-            overlay?.setExecutingHidden(false)
-            if (status == SessionStatus.EXECUTING) {
-                setStatus(SessionStatus.CONNECTED)
-            }
+        val needsHide = updates.any { CommandExecutor.isPhysicalCommand(it.command) }
+        if (needsHide) {
+            lastCommandAtMs = SystemClock.elapsedRealtime()
+            hideRunnable?.let { handler.removeCallbacks(it) }
+            overlay?.setExecutingHidden(true)
+            setStatus(SessionStatus.EXECUTING)
         }
-        hideRunnable = runnable
-        handler.postDelayed(runnable, 1800L)
+        val batch = ex.executeBatch(updates, receivedAtMs)
+        if (rtcClient !== rtc) return
+        if (rtc.sendCommandResults(batch.results)) {
+            OverlayLog.i(
+                "Acked ${batch.results.size} results (batchAge=${SystemClock.elapsedRealtime() - receivedAtMs}ms, " +
+                    "physical=${batch.physicalActions} totalActions=${ex.actionsExecuted.get()}, overlayIgnored=${ex.overlayClicksIgnored.get()})",
+            )
+        } else {
+            OverlayLog.w("Failed to send ${batch.results.size} command results on DataChannel")
+        }
+        if (batch.stopRequested) {
+            hideRunnable?.let { handler.removeCallbacks(it) }
+            hideRunnable = null
+            overlay?.setExecutingHidden(false)
+            if (status == SessionStatus.EXECUTING) setStatus(SessionStatus.CONNECTED)
+            return
+        }
+        if (needsHide || status == SessionStatus.EXECUTING) {
+            val runnable = Runnable {
+                overlay?.setExecutingHidden(false)
+                if (status == SessionStatus.EXECUTING) {
+                    setStatus(SessionStatus.CONNECTED)
+                }
+            }
+            hideRunnable?.let { handler.removeCallbacks(it) }
+            hideRunnable = runnable
+            handler.postDelayed(runnable, 1800L)
+        }
     }
 
     private fun awaitActions() {
@@ -383,7 +402,13 @@ class OverlayService : Service() {
             return
         }
         awaitActions()
-        rtc.sendTextInstruction(text, includeAndroidContext = true)
+        if (!rtc.sendTextInstruction(text, includeAndroidContext = true)) {
+            hideRunnable?.let { handler.removeCallbacks(it) }
+            hideRunnable = null
+            overlay?.setExecutingHidden(false)
+            stopSession("send_failed")
+            setStatus(SessionStatus.ERROR)
+        }
     }
 
     fun saveCaptureSnapshot(tag: String) {

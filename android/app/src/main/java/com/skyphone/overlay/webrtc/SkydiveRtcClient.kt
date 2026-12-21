@@ -284,11 +284,11 @@ class SkydiveRtcClient(
         startStatsLoop(pc)
     }
 
-    fun sendTextInstruction(text: String, includeAndroidContext: Boolean) {
-        val dc = dataChannel ?: return
+    fun sendTextInstruction(text: String, includeAndroidContext: Boolean): Boolean {
+        val dc = dataChannel ?: return false
         if (dc.state() != DataChannel.State.OPEN) {
             OverlayLog.w("DataChannel not open; cannot send instruction")
-            return
+            return false
         }
         val payloadText = if (includeAndroidContext) {
             "$text\n\n[Client context] $ANDROID_SESSION_CONTEXT"
@@ -301,25 +301,32 @@ class SkydiveRtcClient(
             .put("submission_id", UUID.randomUUID().toString())
             .put("text", payloadText)
             .put("source", "typed")
-        sendDcText(msg.toString())
-        OverlayLog.i("Sent input.text.append (chars=${text.length}, androidContext=$includeAndroidContext)")
+        val sent = sendDcText(msg.toString())
+        if (sent) {
+            OverlayLog.i("Sent input.text.append (chars=${text.length}, androidContext=$includeAndroidContext)")
+        } else {
+            OverlayLog.w("DataChannel rejected input.text.append")
+        }
+        return sent
     }
 
-    fun sendCommandResults(results: List<JSONObject>) {
-        val dc = dataChannel ?: return
-        if (dc.state() != DataChannel.State.OPEN || results.isEmpty()) return
+    fun sendCommandResults(results: List<JSONObject>): Boolean {
+        val dc = dataChannel ?: return false
+        if (dc.state() != DataChannel.State.OPEN || results.isEmpty()) return false
         val arr = JSONArray()
         for (r in results) arr.put(r)
         val msg = JSONObject()
             .put("type", "computer.command.results")
             .put("event_id", UUID.randomUUID().toString())
             .put("results", arr)
-        sendDcText(msg.toString())
+        return sendDcText(msg.toString())
     }
 
-    private fun sendDcText(payload: String) {
+    private fun sendDcText(payload: String): Boolean {
+        val dc = dataChannel ?: return false
+        if (dc.state() != DataChannel.State.OPEN) return false
         val buf = ByteBuffer.wrap(payload.toByteArray(StandardCharsets.UTF_8))
-        dataChannel?.send(DataChannel.Buffer(buf, false))
+        return dc.send(DataChannel.Buffer(buf, false))
     }
 
     private fun handleServerMessage(raw: String) {
@@ -404,6 +411,7 @@ class SkydiveRtcClient(
     private fun startStatsLoop(pc: PeerConnection) {
         statsJob?.cancel()
         var lastBytes = 0L
+        var lastFramesSent = 0L
         var lastAt = SystemClock.elapsedRealtime()
         statsJob = scope.launch {
             while (isActive) {
@@ -436,12 +444,15 @@ class SkydiveRtcClient(
                     }
                     val now = SystemClock.elapsedRealtime()
                     if (outVideo) {
-                        val kbps = (bytesSent - lastBytes) * 8.0 / (now - lastAt).coerceAtLeast(1)
+                        val elapsedMs = (now - lastAt).coerceAtLeast(1)
+                        val kbps = (bytesSent - lastBytes) * 8.0 / elapsedMs
+                        val avgFps = (framesSent - lastFramesSent) * 1000.0 / elapsedMs
                         OverlayLog.i(
-                            "RTC video ${frameW}x${frameH} fps=${"%.1f".format(fps)} " +
+                            "RTC video ${frameW}x${frameH} fps=${"%.1f".format(fps)} avgFps=${"%.1f".format(avgFps)} " +
                                 "kbps=${"%.0f".format(kbps)} framesSent=$framesSent encoder=$encoder rtt=${"%.1f".format(rttMs)}ms",
                         )
                         lastBytes = bytesSent
+                        lastFramesSent = framesSent
                         lastAt = now
                     }
                 }

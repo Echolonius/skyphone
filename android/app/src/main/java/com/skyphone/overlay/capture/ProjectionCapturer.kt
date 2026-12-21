@@ -44,10 +44,11 @@ class ProjectionCapturer(
     @Volatile
     private var capturing = false
 
-    private var lastDeliveredNs = 0L
+    private val throttle = FrameThrottle { (1_000_000_000L / targetFps) - 4_000_000L }
     private var lastFrameAtMs = 0L
     private val framesCaptured = AtomicLong(0)
     private val framesDelivered = AtomicLong(0)
+    private val framesDuplicated = AtomicLong(0)
     private var fpsWindowStart = SystemClock.elapsedRealtime()
     private var fpsWindowCount = 0
 
@@ -79,6 +80,7 @@ class ProjectionCapturer(
             width = w
             height = h
             targetFps = fps.coerceIn(1, 30)
+            throttle.reset()
             if (capturing && virtualDisplay != null && surface != null) {
                 OverlayLog.i("Capture already active; resizing existing VirtualDisplay to ${w}x${h}")
                 changeCaptureFormat(w, h, fps)
@@ -119,6 +121,7 @@ class ProjectionCapturer(
             OverlayLog.i("changeCaptureFormat ${width}x${height} -> ${w}x${h} (VirtualDisplay.resize)")
             width = w
             height = h
+            throttle.reset()
             val vd = virtualDisplay
             if (vd != null) {
                 val oldSurface = surface
@@ -163,15 +166,18 @@ class ProjectionCapturer(
 
     override fun isScreencast(): Boolean = true
 
-    fun statsSnapshot(): String =
-        "captured=${framesCaptured.get()} delivered=${framesDelivered.get()} size=${width}x${height} luma=${"%.1f".format(lastFrameMeanLuma)}"
+    fun statsSnapshot(): String {
+        val ageMs = if (lastFrameAtMs > 0) SystemClock.elapsedRealtime() - lastFrameAtMs else -1L
+        return "captured=${framesCaptured.get()} delivered=${framesDelivered.get()} dup=${framesDuplicated.get()} " +
+            "size=${width}x${height} frameAge=${ageMs}ms luma=${"%.1f".format(lastFrameMeanLuma)}"
+    }
 
     fun requestSnapshot(file: File) {
         pendingSnapshot = file
         surfaceTextureHelper?.forceFrame()
     }
 
-    fun requestKeyFrameHint() {
+    fun nudgeFrame() {
         surfaceTextureHelper?.forceFrame()
     }
 
@@ -184,8 +190,17 @@ class ProjectionCapturer(
 
     private fun onNewFrame(frame: VideoFrame) {
         if (!capturing) return
-        val count = framesCaptured.incrementAndGet()
         val nowMs = SystemClock.elapsedRealtime()
+        val snap = pendingSnapshot
+        if (snap != null) {
+            pendingSnapshot = null
+            saveFramePng(frame, snap)
+        }
+        if (!throttle.acceptFresh(frame.timestampNs)) {
+            framesDuplicated.incrementAndGet()
+            return
+        }
+        framesCaptured.incrementAndGet()
         lastFrameAtMs = nowMs
         fpsWindowCount++
         if (nowMs - fpsWindowStart >= 5000) {
@@ -194,18 +209,9 @@ class ProjectionCapturer(
             fpsWindowStart = nowMs
             fpsWindowCount = 0
         }
-
-        val snap = pendingSnapshot
-        if (snap != null) {
-            pendingSnapshot = null
-            saveFramePng(frame, snap)
-        }
-
-        val minIntervalNs = (1_000_000_000L / targetFps) - 4_000_000L
-        if (System.nanoTime() - lastDeliveredNs < minIntervalNs) {
+        if (!throttle.tryAcquireDelivery(System.nanoTime())) {
             return
         }
-        lastDeliveredNs = System.nanoTime()
         framesDelivered.incrementAndGet()
         frame.retain()
         try {
@@ -267,5 +273,30 @@ class ProjectionCapturer(
         } catch (t: Throwable) {
             OverlayLog.e("Failed to save capture frame", t)
         }
+    }
+}
+
+internal class FrameThrottle(
+    private val minIntervalNs: () -> Long,
+) {
+    var lastTimestampNs = 0L
+        private set
+    private var lastDeliveredNs = 0L
+
+    fun reset() {
+        lastTimestampNs = 0L
+        lastDeliveredNs = 0L
+    }
+
+    fun acceptFresh(timestampNs: Long): Boolean {
+        if (timestampNs <= lastTimestampNs) return false
+        lastTimestampNs = timestampNs
+        return true
+    }
+
+    fun tryAcquireDelivery(nowNs: Long): Boolean {
+        if (lastDeliveredNs != 0L && nowNs - lastDeliveredNs < minIntervalNs()) return false
+        lastDeliveredNs = nowNs
+        return true
     }
 }
