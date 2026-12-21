@@ -151,7 +151,6 @@ class SkydiveRtcClient(
 
     suspend fun connect(
         creds: Credentials,
-        sdUrl: String,
         proxyUrl: String?,
         initialText: String?,
         model: String = SkydiveApi.DEFAULT_MODEL,
@@ -270,7 +269,7 @@ class SkydiveRtcClient(
 
         val hs = withContext(Dispatchers.IO) {
             val client = SkydiveApi.buildClient(proxyUrl)
-            SkydiveApi.createSession(client, sdUrl, creds, localSdp, model = model)
+            SkydiveApi.createSession(client, creds, localSdp, model = model)
         }
         sessionId = hs.sessionId
         OverlayLog.i(

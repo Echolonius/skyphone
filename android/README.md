@@ -19,15 +19,15 @@ cd android
 ## 使用
 
 - 首次打开可直接跳过引导。设置里的「重看新手引导」可以重播。教学中的「打开设置」只在本地模拟，随时可退出。关闭系统动画后直接显示静态标志。
-- 首页按需提示连接账号、开启悬浮窗和无障碍服务。已有有效配置会继续使用。账号页可用系统文件选择器导入自己的有效 `auth.json`，当前没有网页登录或自动续期。正常连接无需填写网络地址。
+- 已有有效会话继续使用。「使用 ChatGPT 登录」需要已注册的公开客户端和已验证的 App Link，未配置时会提示暂未开放。登录后可确认身份，实时会话仍需单独授权。退出会结束当前会话并清除本机登录信息，当前无法通过身份登录恢复实时授权。详见[登录接入说明](app-links/README.md)。
 - 轻点悬浮球，在底部输入指令，或调用系统语音识别后确认文字再发送。语音服务和离线识别能力由设备决定。拖动松手后悬浮球吸附到最近的边缘。
 - 每次新会话都需要确认系统屏幕共享。系统可能阻止录制安全窗口或隐藏悬浮层。默认模式在执行动作时隐藏悬浮层，空闲约 1.8 秒后恢复。等待时点停止方块，或从首页、已允许的系统通知停止会话。未允许通知时仍可返回首页停止。
 - Default 使用 `sd-fast`。Fastest 使用 `sd-ultrafast`，用量最高约 10×。切换保存在 `skyphone_prefs.speed_tier`，下次会话使用新档位。
-- 「设置 → 网络」可修改代理和 HTTPS 握手地址。只使用可信地址，握手会携带账号凭证。「设置 → 诊断与测试」包含悬浮模式、手势、中文输入、防截屏和日志。会话不会自动保存画面，手动保存前请确认没有敏感内容。
+- 「设置 → 网络」仅提供可选 HTTP 代理，留空或清除后使用系统网络。「设置 → 诊断与测试」包含悬浮模式、手势、中文输入、防截屏和日志。会话不会自动保存画面，手动保存前请确认没有敏感内容。
 
 ## 开发调试
 
-运行时不需要 ADB；ADB 仅用于安装、一次性授权、导入调试凭证与查看 logcat。
+运行时不需要 ADB；ADB 仅用于安装、一次性授权与查看 logcat。
 
 ```sh
 PKG=com.skyphone.overlay.debug
@@ -43,19 +43,16 @@ adb shell settings put secure accessibility_enabled 1
 
 普通用户手动开启步骤见 `../docs/android-overlay-feasibility.md`。
 
-## 调试期凭证与网络（仅调试用）
+## 网络调试
 
-- 凭证：App 启动后可将调试 `auth.json` 推送到
-  `/sdcard/Android/data/com.skyphone.overlay.debug/files/auth_import.json`，
-  无内部凭证时会自动导入，也可从「设置 → 账号 → 从中转目录导入」替换。导入成功后检查中转文件已删除。
-  **切勿将真实 token / cookie 写入仓库、日志或 PR。**
+- 实时连接固定访问 `https://chatgpt.com/realtime/sd`，禁用重定向。升级后清除旧的自定义目标，保留已设置的代理。只使用可信的 HTTP 代理，地址可写为 `host:port`，省略端口时沿用 7890。
 - 网络：若手机无法直连 `chatgpt.com`，调试期可在 Mac 上执行
   `adb reverse tcp:7890 tcp:7890`，并在 App 的「HTTP 代理」中填入 `http://127.0.0.1:7890`。
-  注意 HTTP 代理仅承载 HTTPS 握手（TCP CONNECT），WebRTC 媒体（ICE/UDP）仍由手机直接连接远端候选地址。
+  注意 HTTP 代理仅承载应用内 HTTPS 请求（TCP CONNECT），WebRTC 媒体（ICE/UDP）仍由手机直接连接远端候选地址。
 
 ## 目录结构
 
-- `MainActivity.kt`：首页状态、权限引导、系统文件选择和录屏授权
+- `MainActivity.kt`：首页状态、权限引导、浏览器登录和录屏授权
 - `ui/Brand.kt`、`ui/Guide.kt`、`ui/SettingsPage.kt`：原生粒子标志、本地教学和设置
 - `service/OverlayService.kt`：前台服务（`specialUse` + `mediaProjection`）、会话生命周期、旋转监听、命令队列
 - `ui/OverlayController.kt`：可拖动悬浮球与深浅色指令条（支持自动隐藏 / 小悬浮球 / `FLAG_SECURE` / 穿透模式）

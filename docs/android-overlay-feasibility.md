@@ -104,12 +104,9 @@
 
 ### 3.4 鉴权方案与真实网络条件
 
-- **原型调试期鉴权**：
-  - 桌面端凭证路径（`src/auth.rs`）：`$SKYPHONE_AUTH_FILE` / `~/.skyphone/auth.json`；Codex CLI 路径：`$CODEX_HOME/auth.json` / `~/.codex/auth.json`（本机初始均无现成文件，由协调者提供只读测试账号调试文件 `/tmp/skydive-mumu/android_debug_auth.json`，权限 `0600`）。
-  - App 支持读取私有目录 `files/auth.json` 或 `files/debug_auth.json`，或从外部中转目录 `Android/data/<pkg>/files/auth_import.json` 导入到私有目录后**立即删除中转文件**。兼容扁平格式与 Codex `{"tokens":{...}}` 格式，自动从 JWT claims 解析 `chatgpt_account_id` / `chatgpt_plan_type` / `exp`；全程脱敏，绝不打印或提交 token。
-- **生产化鉴权设计建议**：
-  1. **手机端浏览器 OAuth（PKCE）**：复用仓库现有 `CLIENT_ID` 与 `https://auth.openai.com/oauth/authorize` + Custom Tab / App Links 回调，携带 `openid profile email offline_access`，拿到 `refresh_token` 后由 App 在本地安全存储（`EncryptedSharedPreferences` / Android Keystore）自动刷新 `access_token`。
-  2. **桌面端 `skyphone` 扫码/配对码导入**：桌面已登录时生成一次性短期配对码（或局域网二维码），手机端扫码后通过端到端加密通道把当前会话凭证安全下发到手机私有目录，避免用户在手机浏览器重复登录。
+- **Android 登录与实时权限**
+  - 已有私有目录会话仍然有效时继续使用，退出时一并清除主会话与旧调试会话。应用不再接受外部账号文件。
+  - [Android 登录接入说明](../android/app-links/README.md)列出了公开客户端、精确 HTTPS 回调以及身份验证与实时授权的边界。桌面端的回环回调无需暴露给手机用户，不能据此推断客户端注册允许第三方安卓应用使用。
 - **网络实测与真实用户要求**：
   - 测试机使用国内 5G 蜂窝网络，直连 `https://chatgpt.com/` **超时失败**；通过调试手段 `adb reverse tcp:7890 tcp:7890` + App 可选 HTTP 代理 `http://127.0.0.1:7890` 时，HTTPS 握手约 **0.38–0.53s** 返回 201。
   - **关键限制：HTTP 代理只转发 TCP/HTTPS（`CONNECT`），不承载 WebRTC UDP 媒体**。Skydive answer 同时给出 UDP 3478（如 `20.184.36.134:3478`）与 TCP 443 候选，实测手机 5G 直连这些媒体地址成功（RTT ~100–176ms）。

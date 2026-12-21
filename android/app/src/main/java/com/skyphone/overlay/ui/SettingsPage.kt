@@ -20,7 +20,6 @@ import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
 import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.service.OverlayService
-import java.net.URI
 
 private fun LinearLayout.section(title: String) {
     put(context.label(title, 15, context.muted).apply { gravity = Gravity.START }, 26)
@@ -82,6 +81,7 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
     val accountLabel = when (account) {
         Account.MISSING -> "未连接"
         Account.EXPIRED -> "已过期"
+        Account.IDENTITY -> "已登录"
         Account.READY -> "已连接"
     }
     when (page) {
@@ -121,54 +121,70 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
             row("诊断与测试") { show(Page.TOOLS) }
         }
         Page.ACCOUNT -> {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             put(Brand(context), 44, dp(72), dp(72))
-            put(label(accountLabel, 25, bold = true), 22)
-            put(label("选择自己的 auth.json 文件。凭证仅保存在本机，原文件请妥善保管。", 16, muted), 18)
-            put(button(if (busy) "正在导入…" else "选择账号文件", true) { pickAccount() }.apply { isEnabled = !busy }, 30)
-            section("高级")
-            row("从中转目录导入") {
-                val file = AuthManager.stagingFile(context)
-                runCatching {
-                    require(file != null && file.isFile && file.length() <= 262144)
-                    AuthManager.importAccount(context, file.readText())
-                    val deleted = file.delete()
-                    service?.accountReplaced()
-                    refreshAccount()
-                    show(page)
-                    toast(if (deleted) "已导入并删除中转文件" else "已导入，请删除中转文件")
-                }.onFailure { toast("未找到有效的 auth_import.json") }
+            val title = when (account) {
+                Account.READY, Account.IDENTITY -> "已登录 ChatGPT"
+                Account.EXPIRED -> "登录已失效"
+                Account.MISSING -> "使用 ChatGPT 登录"
+            }
+            put(label(title, 25, bold = true), 22)
+            val description = when {
+                account == Account.READY -> "本机的实时会话授权有效。"
+                account == Account.IDENTITY -> "身份验证已完成。此登录方式暂不支持实时会话。"
+                !signIn.configured -> "当前版本尚未开放安卓登录。"
+                signIn.message.isNotEmpty() -> signIn.message
+                signIn.waiting -> "请在浏览器中完成登录。"
+                else -> "在浏览器中授权后会自动返回。当前仅支持身份验证。"
+            }
+            put(label(description, 16, muted), 18)
+            if (signIn.configured && account in setOf(Account.EXPIRED, Account.MISSING)) {
+                if (!signIn.exchanging) {
+                    put(button(if (signIn.waiting || signIn.message.isNotEmpty()) "重新登录" else "使用 ChatGPT 登录", true) {
+                        signIn.start(this@settingsPage)
+                        show(Page.ACCOUNT)
+                    }, 30)
+                }
+                if (signIn.waiting || signIn.exchanging) {
+                    put(button("取消登录") {
+                        signIn.cancel()
+                        back()
+                        toast("已取消登录")
+                    }, 12)
+                }
+            }
+            if (account != Account.MISSING) {
+                put(button("退出登录") {
+                    AlertDialog.Builder(context).setTitle("退出登录？")
+                        .setMessage("将结束当前会话并移除本机登录信息。当前版本无法恢复实时会话授权。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("退出登录") { _, _ ->
+                            OverlayService.instance?.stopSession("logout")
+                            val cleared = signIn.logout() and AuthManager.clearSession(filesDir)
+                            refreshAccount()
+                            show(Page.ACCOUNT)
+                            toast(if (cleared) "已退出登录" else "退出失败，请重试")
+                        }.show()
+                }, 30)
             }
         }
         Page.NETWORK -> {
-            val proxy = field("HTTP 代理", "留空使用账号配置或直连", prefs.getString("http_proxy", "").orEmpty())
-            val endpoint = field("握手地址", SkydiveApi.DEFAULT_SD_URL, prefs.getString("sd_url", "").orEmpty())
-            put(label("只使用可信地址。握手会发送账号凭证，保存后下次连接生效。", 16, muted), 18)
+            val proxy = field("HTTP 代理（可选）", "留空使用系统网络", prefs.getString("http_proxy", "").orEmpty())
+            put(label("仅用于 HTTPS 连接，不代理音视频流量。", 16, muted), 18)
+            fun save(value: String) {
+                prefs.edit().putString("http_proxy", value).apply()
+                toast(if (value.isEmpty()) "已恢复系统网络" else "已保存，下次连接生效")
+                back()
+            }
             put(button("保存", true) {
-                val p = proxy.text.toString().trim()
-                val url = endpoint.text.toString().trim().ifBlank { SkydiveApi.DEFAULT_SD_URL }
-                if (p.isNotBlank() && runCatching {
-                        val uri = URI(if (p.contains("://")) p else "http://$p")
-                        uri.scheme == "http" && uri.host != null && uri.userInfo == null &&
-                            uri.port in -1..65535 && uri.port != 0 && uri.path in listOf("", "/") &&
-                            uri.query == null && uri.fragment == null
-                    }.getOrDefault(false).not()) {
-                    proxy.error = "请输入有效的 HTTP 代理"
+                val value = proxy.text.toString().trim()
+                if (SkydiveApi.validProxy(value)) save(value)
+                else {
+                    proxy.error = "请输入有效的 HTTP 代理地址，如 127.0.0.1:7890"
                     proxy.requestFocus()
-                } else if (!runCatching {
-                        val uri = URI(url)
-                        uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.port in -1..65535 && uri.port != 0
-                    }.getOrDefault(false)) {
-                    endpoint.error = "请输入有效的 HTTPS 地址"
-                    endpoint.requestFocus()
-                } else {
-                    prefs.edit().putString("http_proxy", p).putString("sd_url", url).apply()
-                    back()
                 }
             }, 30)
-            put(button("恢复默认值") {
-                proxy.setText("")
-                endpoint.setText(SkydiveApi.DEFAULT_SD_URL)
-            }, 12)
+            put(button("清除代理") { save("") }, 12)
         }
         Page.TOOLS -> {
             section("悬浮与共享")

@@ -21,49 +21,27 @@ data class Credentials(
 object AuthManager {
     private const val AUTH_FILE = "auth.json"
     private const val DEBUG_AUTH_FILE = "debug_auth.json"
-    private const val STAGING_FILE = "auth_import.json"
+    private fun files(dir: File) = listOf(File(dir, AUTH_FILE), File(dir, DEBUG_AUTH_FILE))
 
-    fun authFile(context: Context): File {
-        val primary = File(context.filesDir, AUTH_FILE)
-        if (primary.isFile) return primary
-        val debug = File(context.filesDir, DEBUG_AUTH_FILE)
-        return if (debug.isFile) debug else primary
+    internal fun clearSession(dir: File): Boolean {
+        val removed = files(dir).map { !it.exists() || it.delete() }.all { it }
+        if (removed) OverlayLog.lastRedactedSecret = null
+        return removed
     }
 
-    fun stagingFile(context: Context): File? =
-        context.getExternalFilesDir(null)?.let { File(it, STAGING_FILE) }
-
-    fun hasCredentials(context: Context): Boolean =
-        authFile(context).isFile || stagingFile(context)?.isFile == true
-
-    fun importAccount(context: Context, raw: String) {
-        val credentials = parse(raw)
-        require(!credentials.isExpired())
-        val file = android.util.AtomicFile(authFile(context))
-        val output = file.startWrite()
-        try {
-            output.write(raw.toByteArray())
-            file.finishWrite(output)
-        } catch (error: Exception) {
-            file.failWrite(output)
-            throw error
+    fun migrateNetwork(context: Context) {
+        val prefs = context.getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
+        if (!prefs.contains("sd_url") && prefs.contains("http_proxy")) return
+        val edit = prefs.edit().remove("sd_url")
+        if (!prefs.contains("http_proxy")) {
+            val legacy = load(context)?.proxy.orEmpty()
+            edit.putString("http_proxy", legacy.takeIf(SkydiveApi::validProxy).orEmpty())
         }
+        edit.apply()
     }
 
     fun load(context: Context): Credentials? {
-        val internal = authFile(context)
-        val staging = stagingFile(context)
-        if (!internal.isFile && staging?.isFile == true) {
-            runCatching {
-                require(staging.length() <= 262144)
-                val raw = staging.readText()
-                importAccount(context, raw)
-                if (!staging.delete()) OverlayLog.w("请删除中转文件")
-            }.onFailure {
-                OverlayLog.e("导入中转凭证失败")
-            }
-        }
-        if (!internal.isFile) return null
+        val internal = files(context.filesDir).firstOrNull { it.isFile } ?: return null
         return runCatching { parse(internal.readText()) }
             .onSuccess { creds ->
                 OverlayLog.lastRedactedSecret = creds.accessToken

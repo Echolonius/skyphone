@@ -1,10 +1,11 @@
 package com.skyphone.overlay.ui
 
-enum class Account { MISSING, EXPIRED, READY }
+enum class Account { MISSING, EXPIRED, IDENTITY, READY }
 
 enum class Step(val title: String, val action: String) {
-    ACCOUNT("连接你的账号", "连接账号"),
-    EXPIRED("账号已过期", "重新连接"),
+    ACCOUNT("登录你的账号", "使用 ChatGPT 登录"),
+    EXPIRED("登录已失效", "使用 ChatGPT 登录"),
+    IDENTITY("实时会话暂不可用", "查看账号"),
     OVERLAY("允许显示悬浮球", "前往授权"),
     ACCESS("开启操作助手", "开启无障碍服务"),
     READY("一切就绪", "显示悬浮球"),
@@ -23,6 +24,7 @@ fun nextStep(status: SessionStatus, account: Account, overlay: Boolean, access: 
     status == SessionStatus.CONNECTED -> Step.LIVE
     account == Account.MISSING -> Step.ACCOUNT
     account == Account.EXPIRED -> Step.EXPIRED
+    account == Account.IDENTITY -> Step.IDENTITY
     !overlay -> Step.OVERLAY
     !access -> Step.ACCESS
     cancelled -> Step.CANCELLED

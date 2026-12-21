@@ -16,10 +16,10 @@ import android.view.ViewGroup.LayoutParams.*
 import android.widget.*
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
+import com.skyphone.overlay.net.SignIn
 import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.service.OverlayService
 import com.skyphone.overlay.ui.*
-import kotlinx.coroutines.*
 
 enum class Page { HOME, GUIDE, SETTINGS, ACCOUNT, NETWORK, TOOLS, LOG }
 
@@ -27,17 +27,16 @@ class MainActivity : Activity() {
     companion object {
         const val EXTRA_AUTO_REQUEST_CAPTURE = "auto_request_capture"
         private const val CAPTURE = 201
-        private const val IMPORT = 202
         private const val NOTIFY = 203
     }
 
     val prefs by lazy { getSharedPreferences("skyphone_prefs", MODE_PRIVATE) }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var frame: FrameLayout
     private var page = Page.HOME
     private var stage = 0
     private var replay = false
     private var accountFromHome = false
+    val signIn by lazy { SignIn.get(this) }
     var account = Account.MISSING
         private set
     private var cancelled = false
@@ -46,14 +45,13 @@ class MainActivity : Activity() {
     private var initialText: String? = null
     private var rendered: Step? = null
     private var resumed = false
-    var busy = false
-        private set
     private val status get() = OverlayService.status
     private fun step() = nextStep(status, account, Settings.canDrawOverlays(this),
         SkyAccessibilityService.instance != null, OverlayService.instance != null, cancelled)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AuthManager.migrateNetwork(this)
         window.setDecorFitsSystemWindows(false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         frame = FrameLayout(this).apply {
@@ -102,6 +100,14 @@ class MainActivity : Activity() {
     }
 
     private fun handle(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) {
+            val raw = intent.dataString.orEmpty()
+            intent.data = null
+            signIn.receive(raw)
+            refreshAccount()
+            show(Page.ACCOUNT)
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_AUTO_REQUEST_CAPTURE, false) && !status.active && !capturing &&
             OverlayService.instance?.consumeCaptureRequest() == true) {
             intent.removeExtra(EXTRA_AUTO_REQUEST_CAPTURE)
@@ -115,9 +121,10 @@ class MainActivity : Activity() {
     fun refreshAccount() {
         val creds = AuthManager.load(this)
         account = when {
-            creds == null -> Account.MISSING
-            creds.isExpired() || OverlayService.accountRejected -> Account.EXPIRED
-            else -> Account.READY
+            creds != null && !creds.isExpired() && !OverlayService.accountRejected -> Account.READY
+            signIn.signedIn -> Account.IDENTITY
+            creds == null && !signIn.expired -> Account.MISSING
+            else -> Account.EXPIRED
         }
     }
 
@@ -140,8 +147,17 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        signIn.onResult = { success ->
+            refreshAccount()
+            if (success) {
+                toast("已登录 ChatGPT")
+                show(Page.HOME)
+            } else show(Page.ACCOUNT)
+        }
+        signIn.expirePending()
         refreshAccount()
-        if (page == Page.SETTINGS || page == Page.ACCOUNT && !busy) show(page)
+        if (page == Page.HOME && signIn.waiting) show(Page.ACCOUNT)
+        else if (page == Page.SETTINGS || page == Page.ACCOUNT) show(page)
         if (page == Page.HOME && waiting == Step.OVERLAY) {
             waiting = null
             if (step() == Step.READY) enableBall()
@@ -151,14 +167,10 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        signIn.onResult = null
         resumed = false
         frame.removeCallbacks(refresh)
         super.onPause()
-    }
-
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
     }
 
     fun back() {
@@ -175,7 +187,10 @@ class MainActivity : Activity() {
             }
             Page.SETTINGS -> show(Page.HOME)
             Page.LOG -> show(Page.TOOLS)
-            Page.ACCOUNT -> show(if (accountFromHome) Page.HOME else Page.SETTINGS)
+            Page.ACCOUNT -> {
+                if (signIn.waiting || signIn.exchanging) signIn.cancel()
+                show(if (accountFromHome) Page.HOME else Page.SETTINGS)
+            }
             else -> show(Page.SETTINGS)
         }
     }
@@ -288,7 +303,11 @@ class MainActivity : Activity() {
 
     private fun proceed(current: Step) {
         when (current) {
-            Step.ACCOUNT, Step.EXPIRED -> show(Page.ACCOUNT)
+            Step.ACCOUNT, Step.EXPIRED -> {
+                if (!signIn.waiting && !signIn.exchanging) signIn.start(this)
+                show(Page.ACCOUNT)
+            }
+            Step.IDENTITY -> show(Page.ACCOUNT)
             Step.OVERLAY, Step.ACCESS -> {
                 val overlay = current == Step.OVERLAY
                 AlertDialog.Builder(this)
@@ -337,17 +356,6 @@ class MainActivity : Activity() {
     fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
     @Suppress("DEPRECATION")
-    fun pickAccount() {
-        if (busy) return
-        runCatching {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }, IMPORT)
-        }.onFailure { toast("未找到文件选择器") }
-    }
-
-    @Suppress("DEPRECATION")
     private fun capture() {
         if (capturing || status.active) return
         capturing = true
@@ -368,29 +376,7 @@ class MainActivity : Activity() {
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == IMPORT) {
-            if (resultCode != RESULT_OK) return
-            val uri = data?.data ?: return
-            busy = true
-            show(Page.ACCOUNT)
-            scope.launch {
-                val imported = withContext(Dispatchers.IO) {
-                    runCatching {
-                        require(uri.scheme == "content")
-                        val raw = contentResolver.openInputStream(uri)!!.use { it.readNBytes(262145) }
-                        require(raw.size <= 262144)
-                        AuthManager.importAccount(applicationContext, raw.decodeToString())
-                    }.isSuccess
-                }
-                busy = false
-                if (imported) OverlayService.instance?.accountReplaced()
-                refreshAccount()
-                if (page == Page.ACCOUNT) {
-                    if (imported) back() else show(Page.ACCOUNT)
-                }
-                toast(if (imported) "账号已连接" else "文件无效或已过期，请重新选择")
-            }
-        } else if (requestCode == CAPTURE) {
+        if (requestCode == CAPTURE) {
             capturing = false
             cancelled = resultCode != RESULT_OK || data == null
             if (!cancelled) {

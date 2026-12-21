@@ -101,6 +101,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AuthManager.migrateNetwork(this)
         instance = this
         createNotificationChannel()
         startForegroundWithNotification("悬浮窗待命")
@@ -230,9 +231,7 @@ class OverlayService : Service() {
         }
 
         val prefs = getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
-        val sdUrl = prefs.getString("sd_url", SkydiveApi.DEFAULT_SD_URL) ?: SkydiveApi.DEFAULT_SD_URL
-        val proxyPref = prefs.getString("http_proxy", "")?.trim().orEmpty()
-        val proxyUrl = proxyPref.ifEmpty { creds.proxy.orEmpty() }
+        val proxyUrl = prefs.getString("http_proxy", "").orEmpty()
 
         setStatus(SessionStatus.CONNECTING)
         val model = SkydiveApi.resolveModel(prefs.getString("speed_tier", "default"))
@@ -292,13 +291,13 @@ class OverlayService : Service() {
 
         sessionJob = scope.launch {
             runCatching {
-                rtc.connect(creds, sdUrl, proxyUrl, initialText, model)
+                rtc.connect(creds, proxyUrl, initialText, model)
             }.onFailure { e ->
                 if (rtcClient !== rtc || e is kotlinx.coroutines.CancellationException) return@onFailure
                 OverlayLog.e("Skydive 建联失败", e)
                 stopSession("connection_failed")
                 accountRejected = (e as? SkydiveHttpException)?.status == 401
-                setStatus(SessionStatus.ERROR, if (accountRejected) "请重新连接账号" else "连接中断，请重试")
+                setStatus(SessionStatus.ERROR, if (accountRejected) "登录已失效" else "连接中断，请重试")
             }
         }
     }

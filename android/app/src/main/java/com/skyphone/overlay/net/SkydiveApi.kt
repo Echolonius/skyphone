@@ -18,7 +18,7 @@ data class HandshakeResult(
 )
 
 object SkydiveApi {
-    const val DEFAULT_SD_URL = "https://chatgpt.com/realtime/sd"
+    private const val DEFAULT_SD_URL = "https://chatgpt.com/realtime/sd"
     const val DEFAULT_MODEL = "sd-fast"
     const val ULTRAFAST_MODEL = "sd-ultrafast"
     const val USER_AGENT = "skyphone/0.1.0-android-overlay"
@@ -34,6 +34,8 @@ object SkydiveApi {
 
     fun buildClient(proxyUrl: String?): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -44,13 +46,22 @@ object SkydiveApi {
         return builder.build()
     }
 
+    private fun proxyUri(raw: String): URI? = runCatching {
+        URI(if ("://" in raw) raw else "http://$raw").takeIf {
+            it.scheme.equals("http", true) && it.host != null && it.rawUserInfo == null &&
+                !it.rawAuthority.endsWith(":") && (it.port == -1 || it.port in 1..65535) &&
+                it.rawPath in listOf("", "/") && it.rawQuery == null && it.rawFragment == null
+        }
+    }.getOrNull()
+
+    fun validProxy(raw: String) = raw.isBlank() || proxyUri(raw.trim()) != null
+
     fun parseProxy(proxyUrl: String?): Proxy? {
         val raw = proxyUrl?.trim().orEmpty()
         if (raw.isEmpty()) return null
-        val uri = if (raw.contains("://")) URI(raw) else URI("http://$raw")
-        val host = uri.host ?: return null
-        val port = if (uri.port > 0) uri.port else 7890
-        return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+        val uri = requireNotNull(proxyUri(raw)) { "代理地址无效" }
+        val port = if (uri.port == -1) 7890 else uri.port
+        return Proxy(Proxy.Type.HTTP, InetSocketAddress(uri.host, port))
     }
 
     fun buildHandshakeBody(
@@ -78,7 +89,6 @@ object SkydiveApi {
 
     fun createSession(
         client: OkHttpClient,
-        sdUrl: String,
         creds: Credentials,
         offerSdp: String,
         model: String = DEFAULT_MODEL,
@@ -86,7 +96,7 @@ object SkydiveApi {
     ): HandshakeResult {
         val body = buildHandshakeBody(offerSdp, model, reasoningEffort).toString()
         val req = Request.Builder()
-            .url(sdUrl)
+            .url(DEFAULT_SD_URL)
             .header("Authorization", "Bearer ${creds.accessToken}")
             .header("ChatGPT-Account-ID", creds.accountId)
             .header("User-Agent", USER_AGENT)
@@ -94,15 +104,11 @@ object SkydiveApi {
             .header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        val t0 = SystemClockCompat.elapsedRealtime()
+        val t0 = System.nanoTime()
         client.newCall(req).execute().use { resp ->
-            val elapsed = SystemClockCompat.elapsedRealtime() - t0
-            val text = resp.body?.string().orEmpty()
-            if (resp.code != 201) {
-                val brief = text.take(300)
-                throw SkydiveHttpException(resp.code, "HTTP ${resp.code}: $brief")
-            }
-            val json = JSONObject(text)
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+            if (resp.code != 201) throw SkydiveHttpException(resp.code, "HTTP ${resp.code}")
+            val json = JSONObject(resp.body?.string().orEmpty())
             val sessionId = json.getJSONObject("session").getString("id")
             val sdp = json.getJSONObject("transport").getString("sdp")
             return HandshakeResult(sessionId, sdp, elapsed)
@@ -111,7 +117,3 @@ object SkydiveApi {
 }
 
 class SkydiveHttpException(val status: Int, message: String) : Exception(message)
-
-private object SystemClockCompat {
-    fun elapsedRealtime(): Long = android.os.SystemClock.elapsedRealtime()
-}
