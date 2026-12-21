@@ -128,6 +128,10 @@
    - 默认编码预算控制在 **480×1056 @ 10–15fps、1.2–2.0Mbps**，静止画面依靠 `VideoSource` 自动停帧；
    - 非语音场景静音上行音轨；
    - 长时间挂机任务建议降低屏幕亮度，并接入 `PowerManager.OnThermalStatusChangedListener` 在高温时动态降帧/降码率。
+8. **正式图标与语音主路径整合验收（独立 Android 16 模拟器，未占用真机）**：
+   - 图标改为标准自适应图标 `@mipmap/ic_launcher` + `@mipmap/ic_launcher_round`（含 `<monochrome>` Android 13+ 主题单色层）：前景使用仓库 A 版蓝色双弧倾斜手机矢量（与 `Brand.kt` 同路径、同径向渐变），完整位于 66dp 安全区内；背景为全出血 `#FFFFFF → #DEDFE2` 渐变，圆形与方圆遮罩均无白边、无裁切、无默认机器人。启动画面在深浅主题下使用 `@drawable/ic_splash_logo` 且底板透明，通知栏使用带安全边距的 `@drawable/mark`（24dp）。`aapt2` 在 debug 与 release APK 中均核实图标、圆图标、单色层与启动画面属性生效。
+   - 语音为唯一主路径，移除悬浮窗权限与悬浮球 UI；登录接入已验证 App Link 的 OIDC 身份校验（未配置时明确提示暂未开放，不冒充可用真实登录），保留已有有效 `auth.json` 并自动迁移旧 `proxy` 至 `http_proxy`、移除自定义 `sd_url`，握手固定 `https://chatgpt.com/realtime/sd` 且禁用重定向；网络页仅保留可选 HTTP 代理；Fastest 启动前实时校验当前账号服务端 `promax` 资格，一次性 90 秒凭证在开启麦克风与采屏前消费，资格不明时拒绝开启且不自动降档。
+   - 在隔离的全新 Android 16（API 36）模拟器实测：Pixel Launcher 圆形图标正常显示；账号/网络/日志页启用 `FLAG_SECURE`，系统截屏为纯黑（防泄漏生效），无障碍节点确认网络页无握手地址项；注入本地伪造测试凭据后旧代理迁移成功且首页直接进入麦克风授权步骤；同意系统「Share screen」后自动启动 `mediaProjection|microphone` 前台服务，握手失败即完整释放 `VirtualDisplay`、`PeerConnection`、`MediaProjection` 并将音频模式恢复为 `MODE_NORMAL`；Fastest 在无法确认资格时阻断弹窗且 `MediaProjection` 为空；退出登录仅清除本机会话文件并回到未开放登录提示。
 
 ## 5. 与电脑端（ADB + scrcpy）方案的系统限制与体验对比
 
@@ -139,8 +143,8 @@
 | 隐私页面 | `FLAG_SECURE` 黑屏 | `FLAG_SECURE` 黑屏 + ColorOS 相册等敏感应用额外屏蔽 |
 | 触控注入 | `InputManager.injectInputEvent`（原生多点触控、任意 KeyCode、剪贴板读写） | `dispatchGesture` 异步派发（单指可靠，多指受 ROM/App 限制；全局按键仅限 Back/Home/Recents 等） |
 | 文字输入 | 剪贴板 + `KEYCODE_PASTE` | `inputMethod.commitText` / `ACTION_SET_TEXT` 原生支持中英文，不污染剪贴板 |
-| 悬浮窗干扰 | 无本机 UI 入画问题 | 需自动隐藏（`View.GONE`）+ 小悬浮球落点过滤 |
-| 首次配置门槛 | 需开启 USB 调试及国产 ROM「USB 模拟点击 / 禁止权限监控」 | 无需电脑，但侧载需手动解除「受限制的设置」并开启三项权限 |
+| 悬浮窗干扰 | 无本机 UI 入画问题 | 语音主路径已移除悬浮窗，无本机悬浮层入画 |
+| 首次配置门槛 | 需开启 USB 调试及国产 ROM「USB 模拟点击 / 禁止权限监控」 | 无需电脑与悬浮窗权限，侧载解除「受限制的设置」后开启无障碍、麦克风与每次录屏授权 |
 
 ## 6. 生产化架构选型：纯 Kotlin vs Kotlin 壳 + Rust 核心
 
@@ -152,7 +156,7 @@
 
 ### 6.2 生产化建议：Kotlin 平台壳 + Rust 共享协议/状态机（渐进演进）
 
-1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重与采屏帧节流。
+1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`、`LoginTest`、`TurnMeterTest`、`FastestAccessTest`，共 40 项）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重、采屏帧节流、登录与代理迁移、话末检测及 Fastest 资格校验。
 2. **中长期**：采用「Kotlin UI/系统层 + Rust 核心」混合架构：
    - **Kotlin 层**专注平台能力：悬浮窗产品级 UI、权限引导、`MediaProjection`/`VirtualDisplay` 帧生产、`AccessibilityService` 动作执行、前台服务与热管理。
    - **Rust 层**（复用 `src/skydive/handshake.rs`、`src/skydive/events.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 统一负责：握手构造、OAuth 刷新、DataChannel 事件解析与命令状态机、NTP/几何换算、断线重连与自适应码率策略，避免双端协议漂移。
