@@ -27,6 +27,7 @@ import com.skyphone.overlay.capture.ProjectionCapturer
 import com.skyphone.overlay.input.CommandExecutor
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
+import com.skyphone.overlay.net.FastestAccess
 import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.net.SkydiveHttpException
 import com.skyphone.overlay.ui.SessionStatus
@@ -139,7 +140,7 @@ class OverlayService : Service() {
                     startForeground(NOTIF_ID, buildNotification("连接中"),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
                             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                    startSession(code, data)
+                    startSession(code, data, intent.getStringExtra(FastestAccess.RECEIPT))
                 }.onFailure {
                     OverlayLog.e("Voice start failed", it)
                     fail("请检查麦克风、音频占用和共享权限")
@@ -170,7 +171,7 @@ class OverlayService : Service() {
         runCatching { nm.notify(NOTIF_ID, buildNotification(if (muted) "已静音" else next.label)) }
     }
 
-    private fun startSession(resultCode: Int, data: Intent) {
+    private fun startSession(resultCode: Int, data: Intent, receipt: String?) {
         accountRejected = false
         muted = false
         created = false
@@ -178,13 +179,18 @@ class OverlayService : Service() {
         val creds = AuthManager.load(this)
         if (creds == null || creds.isExpired()) return fail("请重新连接账号")
         if (SkyAccessibilityService.instance == null) return fail("请开启无障碍服务")
+        val prefs = getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
+        val model = SkydiveApi.resolveModel(prefs.getString("speed_tier", "default"))
+        if (model == SkydiveApi.ULTRAFAST_MODEL) {
+            if (!FastestAccess.handoff.consume(creds, receipt, prefs.getString(FastestAccess.ACK, null))) {
+                return fail("Fastest 资格已失效，请重新检查或切回 Default")
+            }
+        } else if (receipt != null) return fail("档位已变更，请重新开始")
         audio = VoiceAudio(this) { fail("音频被占用，请结束通话后重试") }
         audio?.start()
-        val prefs = getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
         val proxyUrl = prefs.getString("http_proxy", "").orEmpty()
 
         setStatus(SessionStatus.CONNECTING)
-        val model = SkydiveApi.resolveModel(prefs.getString("speed_tier", "default"))
         OverlayLog.i("Starting session model=$model")
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager

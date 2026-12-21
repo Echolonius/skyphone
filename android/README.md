@@ -23,7 +23,9 @@ cd android
 - 语音和屏幕会发往所选服务。连续多轮复用同一连接，不显示对话或转写。说话期间本地暂停播放回复，服务端决定是否取消已有回复和动作。静音仅关闭语音上行，屏幕和指令仍可用。
 - 首页或系统通知可以静音、恢复和停止。通知被禁用时请回首页停止。失去音频焦点、共享终止、断网或无障碍断开后，需要主动重试。
 - Android 16 允许提升通知时请求 [Live Updates](https://developer.android.com/develop/ui/views/notifications/live-update)，最终样式由系统决定。其余情况使用普通前台通知。[OPPO 流体云](https://open.oppomobile.com/documentation/page/info?id=12965) 另需泛在服务卡片项目、API 2.0、UPK/OML 模板及相应配置。本项目未接入该厂商服务。
-- Default 使用 `sd-fast`。Fastest 使用 `sd-ultrafast`，用量最高约 10×。切换保存在 `skyphone_prefs.speed_tier`，下次会话使用新档位。
+- Default 使用 `sd-fast`。Fastest 使用 `sd-ultrafast`，仅支持 ChatGPT Pro Max，可能消耗最高约 10 倍额度。切换保存在 `skyphone_prefs.speed_tier`，下次会话使用新档位。
+- 仅 Fastest 在启动前实时检查当前账号。旧版记忆档位和更换账号后需要先看提示。未确认资格时可重试或切回 Default，应用不会自行降档。升级后点「重新检查」。资格查询只访问 chatgpt.com，使用账号登录令牌和账号 ID，不发送麦克风或画面。
+- 套餐判断依据为 OpenAI Codex 的 [usage 枚举](https://github.com/openai/codex/blob/main/codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_payload.rs) 与 [账号清单结构](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/types.rs)。仅接受匹配账号的服务端 `plan_type=promax`。普通 `pro`、`prolite`、昵称和本地凭据中的套餐字段都不放行。接口缺少账号标识或套餐字段时再查账号清单，仍无法匹配则明确提示。资格交接仅在内存中保留 90 秒且只能用一次。最终模型可用性由服务端决定。
 - 「设置 → 网络」仅提供可选 HTTP 代理，留空或清除后使用系统网络。「设置 → 诊断与测试」包含中文输入、防截屏和日志。会话不会自动保存画面，手动保存前请确认没有敏感内容。
 
 ## 开发调试

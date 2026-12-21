@@ -17,8 +17,8 @@ import android.view.ViewGroup.LayoutParams.*
 import android.widget.*
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
+import com.skyphone.overlay.net.FastestAccess
 import com.skyphone.overlay.net.SignIn
-import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.service.OverlayService
 import com.skyphone.overlay.ui.*
 import com.skyphone.overlay.webrtc.SkydiveRtcClient
@@ -35,6 +35,8 @@ class MainActivity : Activity() {
 
     val prefs by lazy { getSharedPreferences("skyphone_prefs", MODE_PRIVATE) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val fastest = FastestPrompt(this, scope)
+    private var receipt: String? = null
     private lateinit var frame: FrameLayout
     private var page = Page.HOME
     private var replay = false
@@ -103,6 +105,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        fastest.cancel()
         opened = SystemClock.elapsedRealtime()
         handle(intent)
     }
@@ -201,6 +204,8 @@ class MainActivity : Activity() {
         }
         grant?.let { data ->
             grant = null
+            val handoffReceipt = receipt
+            receipt = null
             if (!hasMic() || SkyAccessibilityService.instance == null) return
             runCatching {
                 startForegroundService(Intent(this, OverlayService::class.java).apply {
@@ -209,11 +214,13 @@ class MainActivity : Activity() {
                     putExtra(OverlayService.EXTRA_RESULT_DATA, data)
                     putExtra("opened", opened)
                     putExtra("permissions", permissionTime)
+                    putExtra(FastestAccess.RECEIPT, handoffReceipt)
                 })
             }.onFailure { toast("无法开始会话，请检查麦克风和共享权限") }
             return
         }
         if (resumingVoice || launchPending) {
+            if (launchPending) fastest.beforeAutomaticStart()
             resumingVoice = false
             launchPending = false
             proceed(step())
@@ -222,6 +229,10 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         signIn.onResult = null
+        if (fastest.checking) {
+            fastest.cancel()
+            if (page == Page.HOME) show(Page.HOME)
+        }
         accessDeadline = 0
         resumed = false
         frame.removeCallbacks(refresh)
@@ -229,6 +240,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        fastest.cancel()
         scope.cancel()
         super.onDestroy()
     }
@@ -262,6 +274,7 @@ class MainActivity : Activity() {
     }
 
     fun show(target: Page) {
+        if (target != Page.HOME) fastest.cancel()
         if (target == Page.ACCOUNT) accountFromHome = page == Page.HOME || page == Page.ACCOUNT && accountFromHome
         if (target != page) window.insetsController?.hide(WindowInsets.Type.ime())
         page = target
@@ -301,7 +314,7 @@ class MainActivity : Activity() {
     private fun home() = stack().apply {
         val current = step()
         rendered = current
-        val fast = SkydiveApi.resolveModel(prefs.getString("speed_tier", null)) == SkydiveApi.ULTRAFAST_MODEL
+        val fast = fastest.selected
         put(stack(false).apply {
             put(label("Skyphone", 22, bold = true).apply { gravity = Gravity.START }, w = 0, weight = 1f)
             put(icon(Glyph.SETTINGS, "设置", soft) { show(Page.SETTINGS) }, w = dp(48), h = dp(48))
@@ -334,17 +347,14 @@ class MainActivity : Activity() {
                     val item = label(option, 16, if (selected) ink else muted, selected).apply {
                         isSelected = selected
                         action(if (selected) paper else android.graphics.Color.TRANSPARENT) {
-                            if (!selected) {
-                                prefs.edit().putString("speed_tier", if (fast) "default" else "ultrafast").apply()
-                                show(Page.HOME)
-                            }
+                            if (!selected) fastest.select(!fast)
                         }
                         if (selected) elevation = dp(1).toFloat()
                     }
                     if (vertical) put(item) else put(item, w = 0, weight = 1f)
                 }
             }, w = if (wide) MATCH_PARENT else minOf(dp(260), dp(resources.configuration.screenWidthDp - 48)))
-            val hint = listOfNotNull(if (fast) "用量最高约 10×" else null,
+            val hint = listOfNotNull(if (fast) FastestAccess.NOTICE else null,
                 if (status.active) "切换速度下次会话生效" else null).joinToString(" · ")
             put(label(hint, 15, muted).apply { minimumHeight = dp(28) }, 6)
             if (status.active && current != Step.CONNECTING) {
@@ -353,9 +363,15 @@ class MainActivity : Activity() {
                     show(Page.HOME)
                 }, 8)
             }
-            put(button(if (capturing) "等待授权…" else current.action, true) {
+            val checking = fastest.checking && !status.active
+            val action = when {
+                checking -> "正在检查 Fastest 资格…"
+                capturing -> "等待授权…"
+                else -> current.action
+            }
+            put(button(action, true) {
                 if (current == step() && !capturing) beginVoice()
-            }.apply { isEnabled = !capturing }, 16)
+            }.apply { isEnabled = !capturing && !checking }, 16)
         }
         if (wide) {
             put(stack(false).apply {
@@ -440,9 +456,15 @@ class MainActivity : Activity() {
 
     fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    @Suppress("DEPRECATION")
     private fun capture() {
         if (capturing || status.active) return
+        if (fastest.selected) fastest.request { requestProjection(it) } else requestProjection(null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestProjection(authorization: String?) {
+        if (!resumed || page != Page.HOME || capturing || status.active) return
+        receipt = authorization
         capturing = true
         scope.launch(Dispatchers.Default) {
             runCatching { SkydiveRtcClient.initialize(applicationContext) }
