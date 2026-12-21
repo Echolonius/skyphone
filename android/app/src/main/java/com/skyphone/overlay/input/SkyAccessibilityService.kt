@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.InputMethod
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.graphics.Path
 import android.graphics.Rect
@@ -12,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -39,6 +41,7 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
         super.onServiceConnected()
         instance = this
         OverlayLog.i("AccessibilityService connected (canPerformGestures=true)")
+        onConnectionChanged?.invoke(true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -56,12 +59,14 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
         if (instance === this) instance = null
         lastTextTarget = null
         OverlayLog.w("AccessibilityService unbound")
+        onConnectionChanged?.invoke(false)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
         lastTextTarget = null
+        onConnectionChanged?.invoke(false)
         super.onDestroy()
     }
 
@@ -362,5 +367,21 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
         @Volatile
         var lastFocusedPackage: String? = null
             private set
+
+        @Volatile
+        var onConnectionChanged: ((Boolean) -> Unit)? = null
+
+        internal fun containsComponent(enabledList: String?, expectedComponent: String, masterEnabled: Boolean): Boolean {
+            if (!masterEnabled || enabledList.isNullOrEmpty()) return false
+            return enabledList.split(':').any { it.equals(expectedComponent, ignoreCase = true) }
+        }
+
+        fun isEnabledInSettings(context: Context): Boolean {
+            val resolver = context.contentResolver
+            val master = Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+            val enabled = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            val expected = ComponentName(context, SkyAccessibilityService::class.java).flattenToString()
+            return containsComponent(enabled, expected, master)
+        }
     }
 }

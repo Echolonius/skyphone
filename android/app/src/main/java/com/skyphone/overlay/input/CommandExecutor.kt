@@ -30,12 +30,14 @@ class CommandExecutor internal constructor(
     private val elapsedClock: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClock: () -> Long = { System.currentTimeMillis() },
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
+    private val canDispatchPhysical: () -> Boolean = { true },
 ) {
     constructor(
         context: Context,
         overlayBoundsProvider: () -> Rect?,
         onAfterAction: () -> Unit = {},
         onStopCommand: () -> Unit = {},
+        canDispatchPhysical: () -> Boolean = { true },
     ) : this(
         geometryProvider = { Geometry.current(context) },
         overlayBoundsProvider = {
@@ -45,6 +47,7 @@ class CommandExecutor internal constructor(
         appLauncher = { app -> launchApp(context, app) },
         onAfterAction = onAfterAction,
         onStopCommand = onStopCommand,
+        canDispatchPhysical = canDispatchPhysical,
     )
 
     private var cursorVx = 240.0
@@ -165,7 +168,8 @@ class CommandExecutor internal constructor(
             return Outcome(true, detail = "release_noop")
         }
 
-        val service = awaitBackend() ?: return Outcome(false, "accessibility_not_connected")
+        if (!canDispatchPhysical()) return Outcome(false, "accessibility_not_connected")
+        val service = backendProvider() ?: return Outcome(false, "accessibility_not_connected")
         return when (type) {
             "computer.click" -> {
                 updateCursorIfPresent(cmd, geo)
@@ -366,20 +370,6 @@ class CommandExecutor internal constructor(
 
     private fun keyCodeOutcome(ok: Boolean, label: String): Outcome =
         Outcome(ok, if (ok) null else "key_not_handled", "key=$label handled=$ok", ok)
-
-    private suspend fun awaitBackend(): InputBackend? {
-        backendProvider()?.let { return it }
-        val deadline = elapsedClock() + 1500L
-        while (elapsedClock() < deadline) {
-            sleeper(100L)
-            backendProvider()?.let {
-                OverlayLog.i("AccessibilityService reconnected before command execution")
-                return it
-            }
-        }
-        OverlayLog.e("AccessibilityService not connected after 1500ms wait")
-        return null
-    }
 
     private fun coordValue(v: Any?): Double? {
         return when (v) {

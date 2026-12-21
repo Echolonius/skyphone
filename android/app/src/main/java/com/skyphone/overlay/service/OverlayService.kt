@@ -68,6 +68,9 @@ class OverlayService : Service() {
         var failure = ""
             private set
 
+        var lastStopReason = ""
+            private set
+
         private const val NOTIF_ID = 1001
 
         @Volatile
@@ -106,8 +109,15 @@ class OverlayService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var displayListener: DisplayManager.DisplayListener? = null
     private var currentRotation: Int = -1
+
+    private sealed interface CommandWork {
+        data class Execute(val updates: List<RemoteCommandUpdate>, val receivedAtMs: Long) : CommandWork
+        data class Reject(val updates: List<RemoteCommandUpdate>, val code: String) : CommandWork
+    }
+
+    private val healthGuard = SessionHealthGuard()
     private var commandJob: Job? = null
-    private val commandChannel = Channel<Pair<List<RemoteCommandUpdate>, Long>>(Channel.UNLIMITED)
+    private val commandChannel = Channel<CommandWork>(Channel.UNLIMITED)
     private var resetStatus: Runnable? = null
 
     override fun onCreate() {
@@ -116,8 +126,13 @@ class OverlayService : Service() {
         instance = this
         createNotificationChannel()
         scope.launch {
-            for ((updates, receivedAt) in commandChannel) {
-                val job = launch { processBatch(updates, receivedAt) }
+            for (work in commandChannel) {
+                val job = launch {
+                    when (work) {
+                        is CommandWork.Execute -> processBatch(work.updates, work.receivedAtMs)
+                        is CommandWork.Reject -> rejectBatch(work.updates, work.code)
+                    }
+                }
                 commandJob = job
                 job.join()
             }
@@ -159,9 +174,9 @@ class OverlayService : Service() {
         setStatus(status)
     }
 
-    private fun fail(message: String) {
+    private fun fail(message: String, reason: String = "interrupted") {
         failure = message
-        stopSession("interrupted")
+        stopSession(reason)
         status = SessionStatus.ERROR
     }
 
@@ -173,6 +188,8 @@ class OverlayService : Service() {
 
     private fun startSession(resultCode: Int, data: Intent, receipt: String?) {
         accountRejected = false
+        failure = ""
+        lastStopReason = ""
         muted = false
         created = false
         sampled = false
@@ -206,7 +223,7 @@ class OverlayService : Service() {
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 OverlayLog.w("MediaProjection.Callback.onStop() triggered by system/user")
-                handler.post { if (projection === mediaProjection) fail("屏幕共享已结束") }
+                handler.post { if (projection === mediaProjection) fail("屏幕共享已结束", "projection_stopped") }
             }
         }, handler)
 
@@ -232,6 +249,10 @@ class OverlayService : Service() {
         cap.startCapture(geo.videoW, geo.videoH, 15)
         registerRotationMonitor()
 
+        healthGuard.reset()
+        SkyAccessibilityService.onConnectionChanged = {
+            handler.post { if (rtcClient === rtc) checkAccessibilityHealth(SystemClock.elapsedRealtime()) }
+        }
         executor = CommandExecutor(
             context = this,
             overlayBoundsProvider = { null },
@@ -242,18 +263,21 @@ class OverlayService : Service() {
                 resetStatus = null
                 if (rtcClient === rtc && created && sampled) setStatus(SessionStatus.CONNECTED)
             },
+            canDispatchPhysical = { healthGuard.canDispatchPhysical },
         )
 
         watchdog = scope.launch {
             val deadline = SystemClock.elapsedRealtime() + 30000
             while (rtcClient === rtc) {
-                delay(500)
+                delay(200)
+                if (rtcClient !== rtc) return@launch
                 if (getSystemService(android.media.AudioManager::class.java).isMicrophoneMute) {
-                    return@launch fail("麦克风已被系统关闭，请开启后重试")
+                    return@launch fail("麦克风已被系统关闭，请开启后重试", "mic_muted")
                 }
-                if (SkyAccessibilityService.instance == null) return@launch fail("操作助手已断开")
+                checkAccessibilityHealth(SystemClock.elapsedRealtime())
+                if (rtcClient !== rtc) return@launch
                 if (status == SessionStatus.CONNECTING && SystemClock.elapsedRealtime() > deadline) {
-                    return@launch fail("连接超时，请检查网络和麦克风")
+                    return@launch fail("连接超时，请检查网络和麦克风", "connect_timeout")
                 }
             }
         }
@@ -276,6 +300,57 @@ class OverlayService : Service() {
         setStatus(SessionStatus.CONNECTED)
     }
 
+    private fun checkAccessibilityHealth(nowMs: Long) {
+        val rtc = rtcClient ?: return
+        val connected = SkyAccessibilityService.instance != null
+        val enabled = SkyAccessibilityService.isEnabledInSettings(this)
+        val previous = healthGuard.health
+        when (healthGuard.observe(connected, enabled, nowMs)) {
+            AccessibilityHealth.REVOKED -> fail("操作助手权限已关闭，请重新开启", "accessibility_revoked")
+            AccessibilityHealth.TIMED_OUT -> fail("操作助手连接超时，请重新开启", "accessibility_timeout")
+            AccessibilityHealth.REBINDING -> if (previous != AccessibilityHealth.REBINDING) {
+                var dropped = 0
+                while (true) {
+                    val pending = commandChannel.tryReceive().getOrNull() ?: break
+                    if (pending is CommandWork.Execute) {
+                        commandChannel.trySend(
+                            CommandWork.Reject(pending.updates, SessionHealthGuard.ACCESSIBILITY_NOT_CONNECTED),
+                        )
+                        dropped += pending.updates.size
+                    }
+                }
+                OverlayLog.w("AccessibilityService rebinding; pausing physical actions (dropped=$dropped)")
+            }
+            AccessibilityHealth.CONNECTED -> if (previous == AccessibilityHealth.REBINDING) {
+                resumeAfterRebind(rtc)
+            }
+            AccessibilityHealth.STOPPED -> Unit
+        }
+    }
+
+    private fun resumeAfterRebind(rtc: SkydiveRtcClient) {
+        if (rtcClient !== rtc || !status.active) return
+        val cap = capturer
+        if (mediaProjection == null || cap == null || !cap.isCapturing) {
+            fail("屏幕共享已结束", "projection_stopped")
+            return
+        }
+        val geo = Geometry.current(this)
+        if (geo.rotation != currentRotation) {
+            currentRotation = geo.rotation
+            cap.changeCaptureFormat(geo.videoW, geo.videoH, 15)
+        }
+        cap.nudgeFrame()
+        OverlayLog.i("AccessibilityService reconnected; session and capture verified")
+    }
+
+    private fun rejectBatch(updates: List<RemoteCommandUpdate>, code: String) {
+        val rtc = rtcClient ?: return
+        val results = SessionHealthGuard.failedResults(updates, System::currentTimeMillis, code)
+        rtc.sendCommandResults(results)
+        OverlayLog.w("Rejected ${results.size} commands without execution (code=$code)")
+    }
+
     private fun onRtcEvent(event: RtcEvent) {
         when (event) {
             RtcEvent.ChannelOpen -> Unit
@@ -291,7 +366,12 @@ class OverlayService : Service() {
                 capturer?.nudgeFrame()
             }
             is RtcEvent.CommandBatch -> {
-                commandChannel.trySend(event.updates to event.receivedAtMs)
+                val work = if (healthGuard.canDispatchPhysical) {
+                    CommandWork.Execute(event.updates, event.receivedAtMs)
+                } else {
+                    CommandWork.Reject(event.updates, SessionHealthGuard.ACCESSIBILITY_NOT_CONNECTED)
+                }
+                commandChannel.trySend(work)
             }
             is RtcEvent.StateChanged -> if (event.state.endsWith(": FAILED") ||
                 event.state.endsWith(": DISCONNECTED")) fail("网络已断开")
@@ -390,6 +470,11 @@ class OverlayService : Service() {
 
     fun stopSession(reason: String) {
         OverlayLog.i("Stopping session reason=$reason")
+        lastStopReason = reason
+        healthGuard.stop()
+        if (SkyAccessibilityService.onConnectionChanged != null) {
+            SkyAccessibilityService.onConnectionChanged = null
+        }
         commandJob?.cancel()
         commandJob = null
         while (commandChannel.tryReceive().isSuccess) { /* Drop commands for the stopped session. */ }

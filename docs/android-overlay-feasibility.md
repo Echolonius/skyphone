@@ -132,6 +132,10 @@
    - 图标改为标准自适应图标 `@mipmap/ic_launcher` + `@mipmap/ic_launcher_round`（含 `<monochrome>` Android 13+ 主题单色层）：前景使用仓库 A 版蓝色双弧倾斜手机矢量（与 `Brand.kt` 同路径、同径向渐变），完整位于 66dp 安全区内；背景为全出血 `#FFFFFF → #DEDFE2` 渐变，圆形与方圆遮罩均无白边、无裁切、无默认机器人。启动画面在深浅主题下使用 `@drawable/ic_splash_logo` 且底板透明，通知栏使用带安全边距的 `@drawable/mark`（24dp）。`aapt2` 在 debug 与 release APK 中均核实图标、圆图标、单色层与启动画面属性生效。
    - 语音为唯一主路径，移除悬浮窗权限与悬浮球 UI；登录接入已验证 App Link 的 OIDC 身份校验（未配置时明确提示暂未开放，不冒充可用真实登录），保留已有有效 `auth.json` 并自动迁移旧 `proxy` 至 `http_proxy`、移除自定义 `sd_url`，握手固定 `https://chatgpt.com/realtime/sd` 且禁用重定向；网络页仅保留可选 HTTP 代理；Fastest 启动前实时校验当前账号服务端 `promax` 资格，一次性 90 秒凭证在开启麦克风与采屏前消费，资格不明时拒绝开启且不自动降档。
    - 在隔离的全新 Android 16（API 36）模拟器实测：Pixel Launcher 圆形图标正常显示；账号/网络/日志页启用 `FLAG_SECURE`，系统截屏为纯黑（防泄漏生效），无障碍节点确认网络页无握手地址项；注入本地伪造测试凭据后旧代理迁移成功且首页直接进入麦克风授权步骤；同意系统「Share screen」后自动启动 `mediaProjection|microphone` 前台服务，握手失败即完整释放 `VirtualDisplay`、`PeerConnection`、`MediaProjection` 并将音频模式恢复为 `MODE_NORMAL`；Fastest 在无法确认资格时阻断弹窗且 `MediaProjection` 为空；退出登录仅清除本机会话文件并回到未开放登录提示。
+9. **无障碍短时重绑宽限与动作门禁**：
+   - 既有脱敏时间记录表明，`adb shell uiautomator dump` 启动系统 UiAutomation 时会使本应用无障碍服务短暂解绑约 1.0–1.2s（`unbound` → `connected`），旧看门狗每 500ms 零宽限检查 `instance == null` 会误将短时重绑判为断开并立即终止会话。
+   - 修复：`SessionHealthGuard` 结合系统无障碍开关与组件启用列表区分「真实撤权」与「短时重绑」。真实撤权（`accessibility_revoked`）、超过 3 秒宽限（`accessibility_timeout`）、用户停止（`user_stop`）、屏幕共享结束（`projection_stopped`）或系统静音（`mic_muted`）均立即完整释放资源且不自动重启；短时重绑期间立即暂停实体动作投递，将排队中和宽限期内到达的命令批次以 `status="failed", code="accessibility_not_connected"` 如实回执（不执行、不积压重放、不误报成功）；服务重连时复查当前 RTC 会话、`MediaProjection`、`ProjectionCapturer.isCapturing` 与屏幕旋转，必要时调整采屏尺寸并触发新帧。停止操作在宽限期内同样立即生效。
+   - 隔离 Android 16 模拟器回归（本地黑洞代理保持握手在途）：`uiautomator dump` 触发约 1.02s 解绑时日志依次记录 `AccessibilityService rebinding; pausing physical actions` → `AccessibilityService reconnected; session and capture verified`，`MediaProjection` 持续保持；连续两轮会话均正常恢复并由 `user_stop` 立即释放；在系统设置点击「Turn off」撤权时立即以 `accessibility_revoked` 释放 `MediaProjection` 并将音频恢复为 `MODE_NORMAL`。
 
 ## 5. 与电脑端（ADB + scrcpy）方案的系统限制与体验对比
 
@@ -156,7 +160,7 @@
 
 ### 6.2 生产化建议：Kotlin 平台壳 + Rust 共享协议/状态机（渐进演进）
 
-1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`、`LoginTest`、`TurnMeterTest`、`FastestAccessTest`，共 40 项）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重、采屏帧节流、登录与代理迁移、话末检测及 Fastest 资格校验。
+1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`、`LoginTest`、`TurnMeterTest`、`FastestAccessTest`、`SessionHealthGuardTest`，共 50 项）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重、采屏帧节流、登录与代理迁移、话末检测、Fastest 资格校验及无障碍重绑宽限门禁。
 2. **中长期**：采用「Kotlin UI/系统层 + Rust 核心」混合架构：
    - **Kotlin 层**专注平台能力：悬浮窗产品级 UI、权限引导、`MediaProjection`/`VirtualDisplay` 帧生产、`AccessibilityService` 动作执行、前台服务与热管理。
    - **Rust 层**（复用 `src/skydive/handshake.rs`、`src/skydive/events.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 统一负责：握手构造、OAuth 刷新、DataChannel 事件解析与命令状态机、NTP/几何换算、断线重连与自适应码率策略，避免双端协议漂移。

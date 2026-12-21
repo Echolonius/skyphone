@@ -44,6 +44,8 @@ class ProjectionCapturer(
     @Volatile
     private var capturing = false
 
+    val isCapturing: Boolean get() = capturing
+
     private val throttle = FrameThrottle { (1_000_000_000L / targetFps) - 4_000_000L }
     private var lastFrameAtMs = 0L
     private val framesCaptured = AtomicLong(0)

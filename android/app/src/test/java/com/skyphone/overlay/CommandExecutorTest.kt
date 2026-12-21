@@ -59,6 +59,7 @@ class CommandExecutorTest {
         onAfterAction: () -> Unit = {},
         onStopCommand: () -> Unit = {},
         sleeper: suspend (Long) -> Unit = {},
+        canDispatchPhysical: () -> Boolean = { true },
     ): CommandExecutor {
         var now = 1_000L
         return CommandExecutor(
@@ -74,6 +75,7 @@ class CommandExecutorTest {
                 sleeper(it)
                 now += it
             },
+            canDispatchPhysical = canDispatchPhysical,
         )
     }
 
@@ -229,21 +231,60 @@ class CommandExecutorTest {
     }
 
     @Test
-    fun accessibilityReconnectIsAwaitedBeforePhysicalAction() = runBlocking {
+    fun closedGateRejectsImmediatelyWithoutWaitingOrReplayingAfterRecovery() = runBlocking {
         val backend = FakeBackend()
-        var now = 0L
-        val ex = CommandExecutor(
-            geometryProvider = { geo },
-            overlayBoundsProvider = { null },
-            backendProvider = { if (now >= 200L) backend else null },
-            appLauncher = { false },
-            elapsedClock = { now },
-            sleeper = { now += it },
+        var gateOpen = false
+        var slept = 0L
+        var afterActions = 0
+        val ex = newExecutor(
+            backendProvider = { backend },
+            onAfterAction = { afterActions++ },
+            sleeper = { slept += it },
+            canDispatchPhysical = { gateOpen },
         )
-        val batch = ex.executeBatch(listOf(update("c_reconnect", """{"type":"computer.press","key":"HOME"}""")), 0L)
-        assertEquals("succeeded", batch.results[0].getString("status"))
-        assertEquals(200L, now)
+        val rejected = ex.executeBatch(listOf(update("c_during_outage", """{"type":"computer.press","key":"HOME"}""")), 0L)
+        assertEquals("failed", rejected.results[0].getString("status"))
+        assertEquals("accessibility_not_connected", rejected.results[0].getString("code"))
+        assertEquals(0L, slept)
+        assertEquals(0, rejected.physicalActions)
+        assertTrue(backend.calls.isEmpty())
+
+        gateOpen = true
+        assertEquals(0, ex.actionsExecuted.get())
+        val fresh = ex.executeBatch(listOf(update("c_after_recovery", """{"type":"computer.press","key":"HOME"}""")), 0L)
+        assertEquals("succeeded", fresh.results[0].getString("status"))
         assertEquals(listOf("home"), backend.calls)
+        assertEquals(1L, ex.actionsExecuted.get())
+        assertEquals(1, afterActions)
+    }
+
+    @Test
+    fun midBatchOutageStopsRemainingPhysicalCommandsWithoutReplay() = runBlocking {
+        val backend = FakeBackend()
+        var gateOpen = true
+        var afterActions = 0
+        val ex = newExecutor(
+            backendProvider = { backend },
+            onAfterAction = { afterActions++ },
+            sleeper = { gateOpen = false },
+            canDispatchPhysical = { gateOpen },
+        )
+        val batch = ex.executeBatch(
+            listOf(
+                update("s_sleep", """{"type":"computer.sleep","ms":40}"""),
+                update("s_click", """{"type":"computer.click","x":100,"y":200}"""),
+                update("s_enter", """{"type":"computer.press","key":"ENTER"}"""),
+            ),
+            0L,
+        )
+        assertEquals("succeeded", batch.results[0].getString("status"))
+        assertEquals("failed", batch.results[1].getString("status"))
+        assertEquals("accessibility_not_connected", batch.results[1].getString("code"))
+        assertEquals("failed", batch.results[2].getString("status"))
+        assertEquals("accessibility_not_connected", batch.results[2].getString("code"))
+        assertEquals(0, batch.physicalActions)
+        assertTrue(backend.calls.isEmpty())
+        assertEquals(0, afterActions)
     }
 
     @Test
