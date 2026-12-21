@@ -274,11 +274,20 @@ impl<T: IosTransport> IosActionExecutor<T> {
                         .push(mapper.video_to_points(vx as f64, vy as f64));
                 }
             }
-            ComputerCommand::Click { x, y, .. } => {
+            ComputerCommand::Click { button, x, y } => {
                 self.apply_opt_coords(x.as_ref(), y.as_ref());
                 let (px, py) = mapper.model_to_points(self.cursor.wire_x, self.cursor.wire_y);
+                let payload = if crate::scrcpy::control::is_right_click(button.as_deref()) {
+                    build_wda_long_press_actions(
+                        px,
+                        py,
+                        crate::scrcpy::control::LONG_PRESS_DEFAULT_MS,
+                    )
+                } else {
+                    build_wda_tap_actions(px, py)
+                };
                 self.transport
-                    .wda_actions(&self.udid, build_wda_tap_actions(px, py))
+                    .wda_actions(&self.udid, payload)
                     .await
                     .map_err(|e| e.to_string())?;
             }
@@ -667,6 +676,26 @@ mod tests {
             transport.launches.lock().unwrap().as_slice(),
             &["com.apple.Preferences"]
         );
+
+        ex.execute(&ComputerCommand::Click {
+            button: Some("right".to_owned()),
+            x: Some(abs(120.0)),
+            y: Some(abs(400.0)),
+        })
+        .await
+        .unwrap();
+        {
+            let acts = transport.actions.lock().unwrap();
+            let items = acts.last().unwrap()["actions"][0]["actions"]
+                .as_array()
+                .unwrap();
+            assert!(
+                items
+                    .iter()
+                    .any(|a| a["type"] == "pause" && a["duration"] == json!(650)),
+                "right-click must map to WDA long-press pause: {items:?}"
+            );
+        }
     }
 
     #[test]

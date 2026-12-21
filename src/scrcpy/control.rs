@@ -276,6 +276,37 @@ struct ClipboardSync {
 }
 
 pub const KEYFRAME_DEBOUNCE_MS: u64 = 1_500;
+pub const LONG_PRESS_DEFAULT_MS: u64 = 650;
+
+pub(crate) fn is_right_click(button: Option<&str>) -> bool {
+    button.is_some_and(|b| b.trim().eq_ignore_ascii_case("right"))
+}
+
+fn long_press_steps(x: u32, y: u32, dur_ms: u64) -> Vec<crate::gestures::GestureStep> {
+    vec![
+        crate::gestures::GestureStep {
+            pointer_id: crate::gestures::POINTER_FINGER_0,
+            phase: crate::gestures::TouchPhase::Down,
+            x,
+            y,
+            delay_after_ms: 0,
+        },
+        crate::gestures::GestureStep {
+            pointer_id: crate::gestures::POINTER_FINGER_0,
+            phase: crate::gestures::TouchPhase::Hold,
+            x,
+            y,
+            delay_after_ms: dur_ms,
+        },
+        crate::gestures::GestureStep {
+            pointer_id: crate::gestures::POINTER_FINGER_0,
+            phase: crate::gestures::TouchPhase::Up,
+            x,
+            y,
+            delay_after_ms: 0,
+        },
+    ]
+}
 
 #[derive(Debug, Clone)]
 pub struct ControlHandle {
@@ -984,28 +1015,28 @@ impl ActionExecutor {
                         .map_err(|e| e.to_string())?;
                 }
             }
-            ComputerCommand::Click { x, y, .. } => {
-                if let Some(x) = x {
-                    let (v, rel) = Self::coord_value(x);
-                    if let Some(v) = v {
-                        self.cursor.wire_x = if rel { self.cursor.wire_x + v } else { v };
-                    }
-                }
-                if let Some(y) = y {
-                    let (v, rel) = Self::coord_value(y);
-                    if let Some(v) = v {
-                        self.cursor.wire_y = if rel { self.cursor.wire_y + v } else { v };
-                    }
-                }
+            ComputerCommand::Click { button, x, y } => {
+                self.apply_opt_coords(x.as_ref(), y.as_ref());
                 let (vx, vy) = snap.map_point(self.cursor.wire_x, self.cursor.wire_y);
-                self.control
-                    .tx
-                    .send(ControlMsg::Packets(vec![
-                        encode_touch(TouchAction::Down, vx, vy, snap.video_w, snap.video_h)
-                            .to_vec(),
-                        encode_touch(TouchAction::Up, vx, vy, snap.video_w, snap.video_h).to_vec(),
-                    ]))
+                if is_right_click(button.as_deref()) {
+                    self.tx_send(ControlMsg::GestureSequence {
+                        steps: long_press_steps(vx, vy, LONG_PRESS_DEFAULT_MS),
+                        screen_w: snap.video_w,
+                        screen_h: snap.video_h,
+                        done: None,
+                    })
                     .map_err(|e| e.to_string())?;
+                } else {
+                    self.control
+                        .tx
+                        .send(ControlMsg::Packets(vec![
+                            encode_touch(TouchAction::Down, vx, vy, snap.video_w, snap.video_h)
+                                .to_vec(),
+                            encode_touch(TouchAction::Up, vx, vy, snap.video_w, snap.video_h)
+                                .to_vec(),
+                        ]))
+                        .map_err(|e| e.to_string())?;
+                }
             }
             ComputerCommand::Drag { x, y } => {
                 if let Some(x) = x {
@@ -1075,7 +1106,8 @@ impl ActionExecutor {
                     self.edge_drag = EdgeDragState::None;
                 }
             }
-            ComputerCommand::Scroll { dx, dy, .. } => {
+            ComputerCommand::Scroll { dx, dy, x, y } => {
+                self.apply_opt_coords(x.as_ref(), y.as_ref());
                 let (vx, vy) = snap.map_point(self.cursor.wire_x, self.cursor.wire_y);
                 let raw_dx = dx
                     .as_ref()
@@ -1193,32 +1225,9 @@ impl ActionExecutor {
             ComputerCommand::LongPress { x, y, ms } => {
                 self.apply_opt_coords(x.as_ref(), y.as_ref());
                 let (vx, vy) = snap.map_point(self.cursor.wire_x, self.cursor.wire_y);
-                let dur = ms.unwrap_or(650).clamp(100, 10_000);
-                let steps = vec![
-                    crate::gestures::GestureStep {
-                        pointer_id: crate::gestures::POINTER_FINGER_0,
-                        phase: crate::gestures::TouchPhase::Down,
-                        x: vx,
-                        y: vy,
-                        delay_after_ms: 0,
-                    },
-                    crate::gestures::GestureStep {
-                        pointer_id: crate::gestures::POINTER_FINGER_0,
-                        phase: crate::gestures::TouchPhase::Hold,
-                        x: vx,
-                        y: vy,
-                        delay_after_ms: dur,
-                    },
-                    crate::gestures::GestureStep {
-                        pointer_id: crate::gestures::POINTER_FINGER_0,
-                        phase: crate::gestures::TouchPhase::Up,
-                        x: vx,
-                        y: vy,
-                        delay_after_ms: 0,
-                    },
-                ];
+                let dur = ms.unwrap_or(LONG_PRESS_DEFAULT_MS).clamp(100, 10_000);
                 self.tx_send(ControlMsg::GestureSequence {
-                    steps,
+                    steps: long_press_steps(vx, vy, dur),
                     screen_w: snap.video_w,
                     screen_h: snap.video_h,
                     done: None,
@@ -1266,14 +1275,25 @@ impl ActionExecutor {
     }
 
     fn apply_opt_coords(&mut self, x: Option<&Coord>, y: Option<&Coord>) {
+        let snap = self.geometry.load();
         if let Some(x) = x {
             if let (Some(v), rel) = Self::coord_value(x) {
-                self.cursor.wire_x = if rel { self.cursor.wire_x + v } else { v };
+                let next = if rel { self.cursor.wire_x + v } else { v };
+                self.cursor.wire_x = if next.is_finite() {
+                    next.clamp(0.0, (snap.wire_w - 1) as f64)
+                } else {
+                    0.0
+                };
             }
         }
         if let Some(y) = y {
             if let (Some(v), rel) = Self::coord_value(y) {
-                self.cursor.wire_y = if rel { self.cursor.wire_y + v } else { v };
+                let next = if rel { self.cursor.wire_y + v } else { v };
+                self.cursor.wire_y = if next.is_finite() {
+                    next.clamp(0.0, (snap.wire_h - 1) as f64)
+                } else {
+                    0.0
+                };
             }
         }
     }
@@ -1353,6 +1373,10 @@ mod tests {
         assert_eq!(map_keycode("home"), Some(3));
         assert_eq!(map_keycode("tab"), Some(61));
         assert_eq!(map_keycode("paste"), Some(279));
+        assert!(is_right_click(Some("right")));
+        assert!(is_right_click(Some(" Right ")));
+        assert!(!is_right_click(Some("left")));
+        assert!(!is_right_click(None));
 
         let long = "a".repeat(700);
         let chunks = split_text_chunks(&long, 300);
@@ -1736,5 +1760,117 @@ mod clipboard_tests {
                 .unwrap();
             assert!(saw_eof);
         }
+    }
+}
+
+#[cfg(test)]
+mod action_executor_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn right_click_injects_long_press_and_scroll_honors_explicit_coords() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let (rd, wr) = client.into_split();
+        let ctrl = ControlHandle::new(rd, wr, true);
+        let (mut srv_rd, _srv_wr) = server.into_split();
+
+        let server_task = tokio::spawn(async move {
+            let mut touches: Vec<(std::time::Instant, u8, u32, u32, u16, u16)> = Vec::new();
+            while let Ok(ty) = srv_rd.read_u8().await {
+                assert_eq!(ty, TYPE_INJECT_TOUCH_EVENT);
+                let action = srv_rd.read_u8().await.unwrap();
+                let _pointer = srv_rd.read_i64().await.unwrap();
+                let x = srv_rd.read_u32().await.unwrap();
+                let y = srv_rd.read_u32().await.unwrap();
+                let w = srv_rd.read_u16().await.unwrap();
+                let h = srv_rd.read_u16().await.unwrap();
+                let _pressure = srv_rd.read_u16().await.unwrap();
+                let mut rest = [0u8; 8];
+                srv_rd.read_exact(&mut rest).await.unwrap();
+                touches.push((std::time::Instant::now(), action, x, y, w, h));
+            }
+            touches
+        });
+
+        let geometry =
+            GeometryTracker::new(crate::geometry::GeometrySnapshot::passthrough(480, 1056));
+        let mut ex = ActionExecutor::new(ctrl, geometry);
+        let keepalive = ex.control_handle();
+        let abs = |v: f64| Coord::Absolute { absolute: v };
+
+        ex.execute(&ComputerCommand::Move {
+            x: abs(10.0),
+            y: abs(20.0),
+        })
+        .unwrap();
+        ex.execute(&ComputerCommand::Scroll {
+            dx: Some(abs(0.0)),
+            dy: Some(abs(200.0)),
+            x: Some(abs(120.0)),
+            y: Some(abs(800.0)),
+        })
+        .unwrap();
+
+        let right_start = std::time::Instant::now();
+        ex.execute(&ComputerCommand::Click {
+            button: Some("right".to_owned()),
+            x: Some(abs(300.0)),
+            y: Some(abs(400.0)),
+        })
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(850)).await;
+        ex.execute(&ComputerCommand::Click {
+            button: Some("left".to_owned()),
+            x: None,
+            y: None,
+        })
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(ex);
+        drop(keepalive);
+        let touches = tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            touches.len(),
+            15,
+            "11 scroll + 2 long-press + 2 tap: {touches:?}"
+        );
+        // Scroll must start at explicit (120, 800), not stale cursor (10, 20).
+        assert_eq!(
+            (touches[0].1, touches[0].2, touches[0].3),
+            (ACTION_DOWN, 120, 800)
+        );
+        assert_eq!(
+            (touches[10].1, touches[10].2, touches[10].3),
+            (ACTION_UP, 120, 600)
+        );
+        // Right-click must hold for >=600ms between DOWN and UP at (300, 400).
+        let (down_t, down_a, dx, dy, _, _) = touches[11];
+        let (up_t, up_a, ux, uy, _, _) = touches[12];
+        assert_eq!((down_a, dx, dy), (ACTION_DOWN, 300, 400));
+        assert_eq!((up_a, ux, uy), (ACTION_UP, 300, 400));
+        assert!(
+            up_t.duration_since(down_t) >= Duration::from_millis(600)
+                && up_t.duration_since(right_start) >= Duration::from_millis(600),
+            "right-click must map to long-press, got {:?}",
+            up_t.duration_since(down_t)
+        );
+        // Subsequent cursor click reuses clamped right-click position.
+        assert_eq!(
+            (touches[13].1, touches[13].2, touches[13].3),
+            (ACTION_DOWN, 300, 400)
+        );
+        assert_eq!(
+            (touches[14].1, touches[14].2, touches[14].3),
+            (ACTION_UP, 300, 400)
+        );
     }
 }
