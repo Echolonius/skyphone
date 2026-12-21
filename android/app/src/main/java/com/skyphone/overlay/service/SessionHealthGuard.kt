@@ -34,7 +34,7 @@ class SessionHealthGuard(
                     disconnectedAtMs = nowMs
                     AccessibilityHealth.REBINDING
                 }
-                nowMs - disconnectedAtMs >= graceMs -> AccessibilityHealth.TIMED_OUT
+                nowMs >= disconnectedAtMs && nowMs - disconnectedAtMs >= graceMs -> AccessibilityHealth.TIMED_OUT
                 else -> AccessibilityHealth.REBINDING
             }
         } else {

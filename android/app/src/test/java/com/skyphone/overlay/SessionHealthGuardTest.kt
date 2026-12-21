@@ -86,6 +86,35 @@ class SessionHealthGuardTest {
     }
 
     @Test
+    fun lateCallbacksAfterManualStopDuringRebindCannotRestartSession() {
+        val guard = SessionHealthGuard(graceMs = 3_000L)
+        assertEquals(AccessibilityHealth.REBINDING, guard.observe(connected = false, enabledInSettings = true, nowMs = 1_000L))
+        guard.stop()
+
+        assertEquals(AccessibilityHealth.STOPPED, guard.observe(connected = true, enabledInSettings = true, nowMs = 1_200L))
+        assertEquals(AccessibilityHealth.STOPPED, guard.observe(connected = false, enabledInSettings = true, nowMs = 5_000L))
+        assertEquals(AccessibilityHealth.STOPPED, guard.observe(connected = false, enabledInSettings = false, nowMs = 5_100L))
+        guard.stop()
+        assertEquals(AccessibilityHealth.STOPPED, guard.health)
+        assertFalse(guard.canDispatchPhysical)
+    }
+
+    @Test
+    fun lateRebindAfterProjectionStopOrRevocationNeverResumes() {
+        val guard = SessionHealthGuard(graceMs = 3_000L)
+        guard.observe(connected = false, enabledInSettings = true, nowMs = 1_000L)
+        guard.stop()
+        assertEquals(AccessibilityHealth.STOPPED, guard.observe(connected = true, enabledInSettings = true, nowMs = 1_500L))
+        assertFalse(guard.canDispatchPhysical)
+
+        val revoked = SessionHealthGuard(graceMs = 3_000L)
+        assertEquals(AccessibilityHealth.REVOKED, revoked.observe(connected = false, enabledInSettings = false, nowMs = 500L))
+        revoked.stop()
+        assertEquals(AccessibilityHealth.STOPPED, revoked.observe(connected = true, enabledInSettings = true, nowMs = 900L))
+        assertFalse(revoked.canDispatchPhysical)
+    }
+
+    @Test
     fun settingsCheckDistinguishesRevocationFromTransientUnbind() {
         val expected = "com.skyphone.overlay.debug/com.skyphone.overlay.input.SkyAccessibilityService"
         val list = "com.example/.OtherService:$expected"

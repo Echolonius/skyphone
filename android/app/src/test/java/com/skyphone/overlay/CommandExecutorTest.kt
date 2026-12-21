@@ -288,6 +288,36 @@ class CommandExecutorTest {
     }
 
     @Test
+    fun stopDuringGraceBlocksLateRebindFromDispatchingActions() = runBlocking {
+        val backend = FakeBackend()
+        val guard = com.skyphone.overlay.service.SessionHealthGuard(graceMs = 3_000L)
+        var afterActions = 0
+        val ex = newExecutor(
+            backendProvider = { backend },
+            onAfterAction = { afterActions++ },
+            canDispatchPhysical = { guard.canDispatchPhysical },
+        )
+        guard.observe(connected = false, enabledInSettings = true, nowMs = 100L)
+        guard.stop()
+        guard.observe(connected = true, enabledInSettings = true, nowMs = 300L)
+
+        val batch = ex.executeBatch(
+            listOf(
+                update("late_tap", """{"type":"computer.click","x":100,"y":200}"""),
+                update("late_home", """{"type":"computer.press","key":"HOME"}"""),
+            ),
+            0L,
+        )
+        for (r in batch.results) {
+            assertEquals("failed", r.getString("status"))
+            assertEquals("accessibility_not_connected", r.getString("code"))
+        }
+        assertEquals(0, batch.physicalActions)
+        assertTrue(backend.calls.isEmpty())
+        assertEquals(0, afterActions)
+    }
+
+    @Test
     fun unexpectedBackendFailureReturnsFailedReceiptAndKeepsBatchAlive() = runBlocking {
         val backend = FakeBackend()
         var failNext = true
