@@ -691,7 +691,7 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
         )
     };
 
-    let show_stream_metrics = is_live && !is_reconnecting;
+    let show_stream_metrics = (is_live || is_preview_only) && !is_reconnecting;
     let fps_val = s.telemetry.fps.round().max(0.0);
     let metrics = MetricsView {
         latency: metric_number(
@@ -1112,6 +1112,15 @@ mod tests {
                 is_paid: true,
                 ..AuthSnapshot::default()
             },
+            telemetry: TelemetrySnapshot {
+                fps: 23.4,
+                bitrate_kbps: 4000,
+                rtt_ms: None,
+                width: 480,
+                height: 1056,
+                actions_executed: 0,
+                frames_received: 42,
+            },
             devices: vec![dev.clone()],
             active_device: Some(dev),
             error: Some(AppError::new("access_denied")),
@@ -1124,6 +1133,19 @@ mod tests {
         assert!(!view.composer.can_type);
         assert!(view.composer.voice_disabled);
         assert!(view.composer.stop_visible);
+        assert_eq!(
+            view.session.metrics.fps.display, "23",
+            "local preview telemetry must show real stream FPS instead of —"
+        );
+        assert_eq!(
+            view.session.metrics.bitrate.display, "4.0",
+            "local preview telemetry must show real stream bitrate instead of —"
+        );
+        assert_eq!(view.session.metrics.resolution, "480×1056");
+        assert_eq!(
+            view.session.metrics.latency.display, "—",
+            "local adb preview has no WebRTC RTT sample"
+        );
         let notice = view.notice.unwrap();
         assert_eq!(notice.action_command.as_deref(), Some("retry_session"));
         assert_eq!(notice.action_label.as_deref(), Some("重试远程控制"));
