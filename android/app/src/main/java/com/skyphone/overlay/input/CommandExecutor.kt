@@ -1,7 +1,6 @@
 package com.skyphone.overlay.input
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Rect
 import android.os.SystemClock
 import com.skyphone.overlay.OverlayLog
@@ -24,7 +23,7 @@ class CommandExecutor internal constructor(
     private val geometryProvider: () -> ScreenGeometry,
     private val overlayBoundsProvider: () -> ScreenBounds?,
     private val backendProvider: () -> InputBackend?,
-    private val appLauncher: (String) -> Boolean,
+    private val appLauncher: (String) -> String = { AppLauncher.NOT_FOUND },
     private val onAfterAction: () -> Unit = {},
     private val onStopCommand: () -> Unit = {},
     private val elapsedClock: () -> Long = { SystemClock.elapsedRealtime() },
@@ -44,7 +43,7 @@ class CommandExecutor internal constructor(
             overlayBoundsProvider()?.let { ScreenBounds(it.left, it.top, it.right, it.bottom) }
         },
         backendProvider = { SkyAccessibilityService.instance },
-        appLauncher = { app -> launchApp(context, app) },
+        appLauncher = { app -> AppLauncher.launch(context, app) },
         onAfterAction = onAfterAction,
         onStopCommand = onStopCommand,
         canDispatchPhysical = canDispatchPhysical,
@@ -127,8 +126,9 @@ class CommandExecutor internal constructor(
             "computer.wait" -> return Outcome(true, detail = "wait")
             "computer.launch_app", "computer.open_app" -> {
                 val app = cmd.optString("app").ifEmpty { cmd.optString("package") }.ifEmpty { cmd.optString("name") }
-                val ok = appLauncher(app)
-                return Outcome(ok, if (ok) null else "app_not_found", "launch_app", physical = ok)
+                val status = appLauncher(app)
+                val ok = status == AppLauncher.SUCCEEDED
+                return Outcome(ok, if (ok) null else status, "launch_app", physical = ok)
             }
         }
         if (type !in ACCESSIBILITY_COMMANDS) {
@@ -482,30 +482,5 @@ class CommandExecutor internal constructor(
             "space", "spacebar", "tab", "up", "arrowup", "down", "arrowdown",
             "left", "arrowleft", "right", "arrowright",
         )
-
-        private fun launchApp(context: Context, raw: String): Boolean {
-            val intent = resolveAppIntent(context, raw) ?: return false
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return runCatching { context.startActivity(intent); true }.getOrDefault(false)
-        }
-
-        private fun resolveAppIntent(context: Context, raw: String): Intent? {
-            val q = raw.trim()
-            if (q.isEmpty()) return null
-            val lower = q.lowercase()
-            if (lower.contains("设置") || lower == "settings") {
-                return Intent(android.provider.Settings.ACTION_SETTINGS)
-            }
-            if (lower.contains("相机") || lower == "camera") {
-                return Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-            }
-            runCatching { context.packageManager.getLaunchIntentForPackage(q) }.getOrNull()?.let { return it }
-            val apps = context.packageManager.getInstalledApplications(0)
-            val match = apps.firstOrNull {
-                val label = context.packageManager.getApplicationLabel(it).toString()
-                label.contains(q, ignoreCase = true)
-            }
-            return match?.let { context.packageManager.getLaunchIntentForPackage(it.packageName) }
-        }
     }
 }

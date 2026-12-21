@@ -1,6 +1,7 @@
 package com.skyphone.overlay
 
 import com.skyphone.overlay.capture.ScreenGeometry
+import com.skyphone.overlay.input.AppLauncher
 import com.skyphone.overlay.input.CommandExecutor
 import com.skyphone.overlay.input.InputBackend
 import com.skyphone.overlay.input.InputStatus
@@ -66,7 +67,7 @@ class CommandExecutorTest {
             geometryProvider = { geo },
             overlayBoundsProvider = { overlayBounds },
             backendProvider = backendProvider,
-            appLauncher = { false },
+            appLauncher = { AppLauncher.NOT_FOUND },
             onAfterAction = onAfterAction,
             onStopCommand = onStopCommand,
             elapsedClock = { now },

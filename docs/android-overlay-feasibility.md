@@ -94,12 +94,11 @@
   - 优先调用 Android 13+ `AccessibilityService.inputMethod.currentInputConnection.commitText(text, 1, null)`（注意该 API 返回 `void`，不同于普通 `InputConnection` 的 `boolean`）。
   - 当输入法连接未建立（`currentInputConnection == null`）时，自动回退到聚焦 `EditText` 的 `AccessibilityNodeInfo.ACTION_SET_TEXT`，实测成功注入 `你好，Skyphone`（截图 `android_overlay_06_chinese_input.png`），无需修改系统剪贴板。
   - **文字输入后 ENTER 未提交根因与修复**：实测中 `computer.text` 经 `action_set_text -> ok` 注入成功后，紧随的 `computer.press key=ENTER` 却记录为 `handled=false -> ok`，并未真正提交。原因是软键盘 IME 未向无障碍服务暴露 `currentInputConnection`，旧 `pressEnter()` 直接返回 `false`，而 `CommandExecutor` 对该分支硬编码 `Outcome(true)` 导致误报成功。修复后按序单次尝试：① `InputConnection.performEditorAction`（尊重 `IME_FLAG_NO_ENTER_ACTION`）或 `sendKeyEvent(KEYCODE_ENTER)`；② 无 IME 连接时，对当前输入聚焦（或 3 秒内刚成功 `ACTION_SET_TEXT` 的同一窗口匹配节点）可编辑节点执行 API 30+ `AccessibilityAction.ACTION_IME_ENTER`，多行非密码框可回退换行。任一机制成功即返回，不盲点坐标、不重复提交；均不支持时如实回执 `failed`（`enter_not_handled` / `no_input_target`），让模型改为点按屏幕提交按钮。`DEL` 回退同样跳过密码框，避免用掩码字符覆写密码。
-- **无障碍服务重连**：调试中发现 `adb shell uiautomator dump` 及 USB 重插、`am force-stop` 会使服务短暂解绑（`unbound` → `connected`）。已在 `CommandExecutor` 执行前加入最长 **1.5s** 的重连等待；超时仍连接失败则如实回执 `status="failed", code="accessibility_not_connected"`，不静默成功。
+- **无障碍服务重连**：调试中发现 `adb shell uiautomator dump` 及 USB 重插、`am force-stop` 会使服务短暂解绑（`unbound` → `connected`）。现由 `OverlayService` 的 `SessionHealthGuard` 区分真实撤权与短时重绑，对设置仍开启的短时解绑提供最长 **3 秒** 宽限（期间暂停实体动作并如实回执失败，不积压重放），超时或真实撤权立即完整释放且不自动重启。
 - **Android 13+ 侧载「受限制的设置」手动开启步骤**：
-  1. 系统「设置 → 应用 → 应用管理 → Skyphone Overlay」；
+  1. 系统「设置 → 应用 → 应用管理 → Skyphone」；
   2. 点击右上角「⋮」菜单 →「允许受限制的设置」（按提示验证锁屏密码）；
-  3. 进入「设置 → 其他设置 → 无障碍 → Skyphone 触控注入」并开启；
-  4. 在「设置 → 特殊应用权限 → 悬浮窗」中找到 Skyphone Overlay 并开启「授予悬浮窗权限」（截图 `android_overlay_03_perm_overlay.png` / `04_perm_detail.png`）。
+  3. 进入「设置 → 无障碍 → Skyphone 操作助手」并开启；语音主路径无需悬浮窗权限，首次说话前按提示允许麦克风并确认每次系统屏幕共享。
   - **ColorOS 额外限制**：未开启开发者选项「禁止权限监控」时，`adb shell pm grant` 与 `adb shell appops set` 会抛 `SecurityException`；`settings put secure enabled_accessibility_services` 仍可用于调试授权。此外 ColorOS 的「安装增强防护」会在 `adb install` 时深度扫描 20–35 秒并需要解锁状态下确认。
 
 ### 3.4 鉴权方案与真实网络条件
@@ -109,7 +108,7 @@
   - [Android 登录接入说明](../android/app-links/README.md)列出了公开客户端、精确 HTTPS 回调以及身份验证与实时授权的边界。桌面端的回环回调无需暴露给手机用户，不能据此推断客户端注册允许第三方安卓应用使用。
 - **网络实测与真实用户要求**：
   - 测试机使用国内 5G 蜂窝网络，直连 `https://chatgpt.com/` **超时失败**；通过调试手段 `adb reverse tcp:7890 tcp:7890` + App 可选 HTTP 代理 `http://127.0.0.1:7890` 时，HTTPS 握手约 **0.38–0.53s** 返回 201。
-  - **关键限制：HTTP 代理只转发 TCP/HTTPS（`CONNECT`），不承载 WebRTC UDP 媒体**。Skydive answer 同时给出 UDP 3478（如 `20.184.36.134:3478`）与 TCP 443 候选，实测手机 5G 直连这些媒体地址成功（RTT ~100–176ms）。
+  - **关键限制：HTTP 代理只转发 TCP/HTTPS（`CONNECT`），不承载 WebRTC UDP 媒体**。Skydive answer 同时给出 UDP 3478 与 TCP 443 媒体候选，实测手机 5G 直连这些媒体地址成功（RTT ~100–176ms）。
   - 因此真实用户需要手机网络同时具备：① 访问 `chatgpt.com` 的 HTTPS 能力；② 到 OpenAI/Azure WebRTC 媒体节点的 UDP（3478）或 TCP（443）直连/代理能力（如手机端支持 UDP 转发的代理工具或 TURN/TCP 443 回退）。
 
 ## 4. 稳定性问题修复与热功耗记录
@@ -136,6 +135,9 @@
    - 既有脱敏时间记录表明，`adb shell uiautomator dump` 启动系统 UiAutomation 时会使本应用无障碍服务短暂解绑约 1.0–1.2s（`unbound` → `connected`），旧看门狗每 500ms 零宽限检查 `instance == null` 会误将短时重绑判为断开并立即终止会话。
    - 修复：`SessionHealthGuard` 结合系统无障碍开关与组件启用列表区分「真实撤权」与「短时重绑」。真实撤权（`accessibility_revoked`）、超过 3 秒宽限（`accessibility_timeout`）、用户停止（`user_stop`）、屏幕共享结束（`projection_stopped`）或系统静音（`mic_muted`）均立即完整释放资源且不自动重启；短时重绑期间立即暂停实体动作投递，将排队中和宽限期内到达的命令批次以 `status="failed", code="accessibility_not_connected"` 如实回执（不执行、不积压重放、不误报成功）；服务重连时复查当前 RTC 会话、`MediaProjection`、`ProjectionCapturer.isCapturing` 与屏幕旋转，必要时调整采屏尺寸并触发新帧。停止操作在宽限期内同样立即生效。
    - 隔离 Android 16 模拟器回归（本地黑洞代理保持握手在途）：`uiautomator dump` 触发约 1.02s 解绑时日志依次记录 `AccessibilityService rebinding; pausing physical actions` → `AccessibilityService reconnected; session and capture verified`，`MediaProjection` 持续保持；连续两轮会话均正常恢复并由 `user_stop` 立即释放；在系统设置点击「Turn off」撤权时立即以 `accessibility_revoked` 释放 `MediaProjection` 并将音频恢复为 `MODE_NORMAL`。
+10. **Android 13+ 包可见性与按名称启动应用**：
+   - 在隔离 Android 16 模拟器用独立探针与测试应用实测：未声明启动器 `<queries>` 时，`getInstalledApplications` 与 `getLaunchIntentForPackage` 受包可见性过滤，普通已安装启动器应用及系统时钟无论按包名还是按自然语言名称均无法解析。
+   - 修复：仅在 Manifest 的 `<queries>` 中声明 `MAIN` + `CATEGORY_LAUNCHER`（不申请 `QUERY_ALL_PACKAGES`），并改用 `queryIntentActivities(LAUNCHER)` 在内存中匹配启动器条目（移除 `getInstalledApplications`，不收集、存储或输出应用列表）。优先精确包名，其次唯一精确应用名，再次唯一子串匹配；同名或子串多义时回执 `failed: app_ambiguous` 不误开应用，未安装或不可见（如无启动器入口的测试应用）如实回执 `failed: app_not_found`。
 
 ## 5. 与电脑端（ADB + scrcpy）方案的系统限制与体验对比
 
@@ -160,7 +162,7 @@
 
 ### 6.2 生产化建议：Kotlin 平台壳 + Rust 共享协议/状态机（渐进演进）
 
-1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`、`LoginTest`、`TurnMeterTest`、`FastestAccessTest`、`SessionHealthGuardTest`，共 53 项）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重、采屏帧节流、登录与代理迁移、话末检测、Fastest 资格校验及无障碍重绑宽限门禁。
+1. **短期**：保持纯 Kotlin 可独立发布，用 JVM 单测（`GeometryTest`、`SkydiveProtocolTest`、`HomeStateTest`、`CommandExecutorTest`、`EnterFallbackTest`、`FrameThrottleTest`、`LoginTest`、`TurnMeterTest`、`FastestAccessTest`、`SessionHealthGuardTest`、`AppLauncherTest`，共 61 项）锁定与 Rust 端一致的握手报文、模型档位（`sd-fast` / `sd-ultrafast`）、坐标映射、动作回执真实性、`ENTER` 回退去重、采屏帧节流、登录与代理迁移、话末检测、Fastest 资格校验及无障碍重绑宽限门禁。
 2. **中长期**：采用「Kotlin UI/系统层 + Rust 核心」混合架构：
    - **Kotlin 层**专注平台能力：悬浮窗产品级 UI、权限引导、`MediaProjection`/`VirtualDisplay` 帧生产、`AccessibilityService` 动作执行、前台服务与热管理。
    - **Rust 层**（复用 `src/skydive/handshake.rs`、`src/skydive/events.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 统一负责：握手构造、OAuth 刷新、DataChannel 事件解析与命令状态机、NTP/几何换算、断线重连与自适应码率策略，避免双端协议漂移。
