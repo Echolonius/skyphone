@@ -14,14 +14,17 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
+        android:icon="@drawable/skyphone"
         android:label="@string/app_name"
         android:theme="@style/Theme.SkyphoneOverlay"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:supportsRtl="true"
         tools:targetApi="36">
 
         <activity
             android:name=".MainActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -29,6 +32,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ui.VoiceActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:exported="false" />
 
         <activity
             android:name=".ui.SecureTestActivity"
@@ -45,6 +55,7 @@
 
         <service
             android:name=".input.SkyAccessibilityService"
+            android:label="@string/accessibility_service_label"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

@@ -192,14 +192,14 @@ class SkydiveRtcClient(
             override fun onAddStream(stream: MediaStream?) {}
             override fun onRemoveStream(stream: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {
-                OverlayLog.i("Remote DataChannel: ${dc?.label()}")
+                OverlayLog.i("Remote DataChannel")
             }
 
             override fun onRenegotiationNeeded() {}
 
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 val track = receiver?.track()
-                OverlayLog.i("Remote track added: ${track?.kind()} id=${track?.id()}")
+                OverlayLog.i("Remote track added")
                 if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
@@ -228,7 +228,7 @@ class SkydiveRtcClient(
                 enc.maxFramerate = 15
                 runCatching { sender.parameters = params }
                     .onSuccess { OverlayLog.i("Video RtpSender bitrate set: min=1200kbps max=2500kbps maxFps=15") }
-                    .onFailure { OverlayLog.w("Failed to set RtpSender parameters: ${it.message}") }
+                    .onFailure { OverlayLog.w("Failed to set RtpSender parameters") }
             }
         }
 
@@ -246,6 +246,8 @@ class SkydiveRtcClient(
                 isChannelOpen = state == DataChannel.State.OPEN
                 if (isChannelOpen) {
                     onEvent(RtcEvent.ChannelOpen)
+                } else if (state == DataChannel.State.CLOSED) {
+                    onEvent(RtcEvent.ServerClosed)
                 }
             }
 
@@ -272,7 +274,7 @@ class SkydiveRtcClient(
         }
         sessionId = hs.sessionId
         OverlayLog.i(
-            "Handshake HTTP 201 in ${hs.httpMs}ms session=${hs.sessionId} " +
+            "Handshake HTTP 201 in ${hs.httpMs}ms " +
                 "(total +${SystemClock.elapsedRealtime() - connectStartMs}ms, H264_in_answer=${hs.answerSdp.contains("H264/90000")})",
         )
         logAnswerSummary(hs.answerSdp)
@@ -369,7 +371,7 @@ class SkydiveRtcClient(
                 onEvent(RtcEvent.ServerClosed)
             }
             "telemetry.report" -> {}
-            else -> OverlayLog.i("Unhandled event type=$type")
+            else -> OverlayLog.i("Unhandled event")
         }
     }
 
@@ -395,23 +397,8 @@ class SkydiveRtcClient(
     }
 
     private fun logAnswerSummary(sdp: String) {
-        val candidates = sdp.lineSequence()
-            .filter { it.startsWith("a=candidate:") }
-            .map { line ->
-                val cols = line.split(" ")
-                val proto = cols.getOrNull(2) ?: "?"
-                val ip = cols.getOrNull(4) ?: "?"
-                val port = cols.getOrNull(5) ?: "?"
-                val typIdx = cols.indexOf("typ")
-                val typ = if (typIdx >= 0) cols.getOrNull(typIdx + 1) else "?"
-                "$typ/$proto/$ip:$port"
-            }
-            .toList()
-        val h264Lines = sdp.lineSequence()
-            .filter { it.contains("H264/90000") || (it.startsWith("a=fmtp:") && it.contains("profile-level-id")) }
-            .toList()
-        OverlayLog.i("Answer candidates: ${candidates.joinToString(", ")}")
-        OverlayLog.i("Answer H264 lines: ${h264Lines.joinToString(" | ")}")
+        val candidateCount = sdp.lineSequence().count { it.startsWith("a=candidate:") }
+        OverlayLog.i("Answer candidate count=$candidateCount")
     }
 
     private fun startStatsLoop(pc: PeerConnection) {

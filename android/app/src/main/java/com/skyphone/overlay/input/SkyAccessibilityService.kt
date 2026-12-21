@@ -144,7 +144,7 @@ class SkyAccessibilityService : AccessibilityService() {
                 return "ime_commitText"
             }
         }.onFailure {
-            OverlayLog.w("commitText failed: ${it.message}")
+            OverlayLog.w("commitText failed")
         }
 
         val focused = findEditableFocus(rootInActiveWindow)
@@ -167,7 +167,7 @@ class SkyAccessibilityService : AccessibilityService() {
                 target.recycle()
                 if (pasted) return "clipboard_paste"
             }.onFailure {
-                OverlayLog.w("clipboard paste failed: ${it.message}")
+                OverlayLog.w("clipboard paste failed")
             }
         }
         return "no_input_target"

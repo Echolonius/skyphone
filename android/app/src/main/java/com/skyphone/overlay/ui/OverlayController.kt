@@ -2,473 +2,339 @@ package com.skyphone.overlay.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
-import android.text.method.ScrollingMovementMethod
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
-import android.view.WindowManager
+import android.text.InputType
+import android.view.*
+import android.view.WindowManager.LayoutParams
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import com.skyphone.overlay.OverlayLog
-import kotlin.math.abs
-import kotlin.math.max
+import android.widget.*
+import androidx.core.widget.doAfterTextChanged
+import kotlin.math.hypot
 import kotlin.math.min
 
 enum class OverlayMode(val label: String) {
-    AUTO_HIDE("自动隐藏"),
-    MINI_BALL("小悬浮球"),
-    SECURE_BALL("SECURE"),
-    PASS_THROUGH("穿透不拦截"),
+    AUTO_HIDE("执行时隐藏"), MINI_BALL("小悬浮球"), SECURE_BALL("防截屏"), PASS_THROUGH("触摸穿透"),
 }
 
 enum class SessionStatus(val label: String) {
-    DISCONNECTED("未连接"),
-    CONNECTING("连接中"),
-    CONNECTED("已连接"),
-    EXECUTING("执行中"),
-    ERROR("错误"),
+    DISCONNECTED("等待指令"), CONNECTING("正在连接"), CONNECTED("已连接"),
+    EXECUTING("执行中"), ERROR("连接中断"),
 }
 
-@SuppressLint("ClickableViewAccessibility", "SetTextI18n")
 class OverlayController(
     private val context: Context,
     private val onStartStop: () -> Unit,
     private val onSendText: (String) -> Unit,
-    private val onOpenPermissions: () -> Unit,
-    private val onSnapshot: () -> Unit,
-    private val onSelfTest: () -> Unit,
-    private val onModeChanged: (OverlayMode) -> Unit = {},
 ) {
-    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val wm = context.getSystemService(WindowManager::class.java)
+    private val ime = context.getSystemService(InputMethodManager::class.java)
     private var attached = false
     private var expanded = false
     private var status = SessionStatus.DISCONNECTED
-    private var mode = OverlayMode.AUTO_HIDE
-    private var executingHide = false
+    var mode = OverlayMode.AUTO_HIDE
+        private set
+    private var hidden = false
+    private var right = true
+    private var fraction = .68f
+    private var draft = ""
+    private fun dp(n: Int) = context.dp(n)
 
-    private val density = context.resources.displayMetrics.density
-    private fun dp(v: Int): Int = (v * density + 0.5f).toInt()
+    private val root = object : FrameLayout(context) {
+        override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+            if (expanded && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP) collapse()
+                return true
+            }
+            return super.dispatchKeyEventPreIme(event)
+        }
 
-    private val root = FrameLayout(context)
-    private lateinit var ballView: TextView
-    private lateinit var panelView: LinearLayout
-    private lateinit var statusBadge: TextView
-    private lateinit var inputEdit: EditText
-    private lateinit var startStopBtn: Button
-    private lateinit var logView: TextView
+        override fun performClick() = super.performClick()
 
-    private val layoutParams = WindowManager.LayoutParams(
-        dp(48),
-        dp(48),
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-        PixelFormat.TRANSLUCENT,
-    ).apply {
-        gravity = Gravity.TOP or Gravity.START
-        x = dp(360)
-        y = dp(620)
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (expanded && event.action == MotionEvent.ACTION_OUTSIDE) collapse()
+            return super.onTouchEvent(event)
+        }
+    }
+    private val windowParams = LayoutParams(dp(60), dp(60), LayoutParams.TYPE_APPLICATION_OVERLAY,
+        LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+        softInputMode = LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        fitInsetsTypes = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
     }
 
-    private val logListener: (String) -> Unit = { line ->
-        root.post {
-            if (::logView.isInitialized && expanded) {
-                val lines = OverlayLog.snapshot().takeLast(12)
-                logView.text = lines.joinToString("\n")
-                if (line.isNotEmpty()) {
-                    logView.post { (logView.parent as? View)?.scrollTo(0, logView.height) }
-                }
-            }
-        }
+    private val available: Rect get() {
+        val metrics = wm.currentWindowMetrics
+        val bars = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        return Rect(metrics.bounds).apply { inset(bars) }
     }
 
     fun show() {
         if (attached) return
-        buildViews()
-        renderCollapsed()
+        ball()
         runCatching {
-            wm.addView(root, layoutParams)
+            wm.addView(root, windowParams)
             attached = true
-            OverlayLog.addListener(logListener)
-        }.onFailure {
-            OverlayLog.e("添加悬浮窗失败: ${it.message}")
-        }
+        }.onFailure { Toast.makeText(context, "请重新允许悬浮窗权限", Toast.LENGTH_SHORT).show() }
     }
 
     fun hide() {
         if (!attached) return
-        OverlayLog.removeListener(logListener)
-        runCatching { wm.removeView(root) }
+        collapse()
         attached = false
+        runCatching { wm.removeViewImmediate(root) }
     }
 
     fun setStatus(next: SessionStatus) {
-        val wasActive = status != SessionStatus.DISCONNECTED && status != SessionStatus.ERROR
-        val isActive = next != SessionStatus.DISCONNECTED && next != SessionStatus.ERROR
-        status = next
         root.post {
-            if (!isActive && executingHide) {
-                executingHide = false
+            if (status == next) return@post
+            if (!next.active && hidden) {
+                hidden = false
                 root.visibility = View.VISIBLE
             }
-            if (::statusBadge.isInitialized) {
-                statusBadge.text = next.label
-                val color = when (next) {
-                    SessionStatus.DISCONNECTED -> "#666666"
-                    SessionStatus.CONNECTING -> "#B45309"
-                    SessionStatus.CONNECTED -> "#15803D"
-                    SessionStatus.EXECUTING -> "#1D4ED8"
-                    SessionStatus.ERROR -> "#B91C1C"
-                }
-                statusBadge.setTextColor(Color.parseColor(color))
-                if (expanded) {
-                    startStopBtn.text = if (isActive) "停止会话" else "开始会话"
-                }
-                ballView.text = when (next) {
-                    SessionStatus.EXECUTING -> "●"
-                    SessionStatus.CONNECTED -> "S"
-                    SessionStatus.CONNECTING -> "…"
-                    SessionStatus.ERROR -> "!"
-                    SessionStatus.DISCONNECTED -> "S"
-                }
-            }
-            if (isActive && !wasActive && expanded) {
-                collapse()
-            } else if (!expanded && wasActive != isActive) {
-                applyBallSize()
-                applyModeFlags()
-                safeUpdateLayout()
-            }
+            status = next
+            if (next == SessionStatus.EXECUTING || next == SessionStatus.CONNECTING) collapse()
+            if (expanded) expandPanel() else ball()
         }
     }
 
-    fun setExecutingHidden(hidden: Boolean) {
-        if (mode != OverlayMode.AUTO_HIDE) return
-        if (executingHide == hidden) return
-        executingHide = hidden
+    fun setExecutingHidden(value: Boolean) {
         root.post {
-            if (hidden) {
-                collapse()
-                layoutParams.flags = layoutParams.flags or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                root.visibility = View.GONE
-                safeUpdateLayout()
-            } else {
-                root.visibility = View.VISIBLE
-                applyModeFlags()
-                safeUpdateLayout()
-            }
+            if (mode != OverlayMode.AUTO_HIDE || hidden == value) return@post
+            hidden = value
+            if (value) collapse()
+            root.visibility = if (value) View.GONE else View.VISIBLE
+            ball()
         }
     }
 
     fun setMode(next: OverlayMode) {
         mode = next
-        executingHide = false
-        root.post {
-            root.visibility = View.VISIBLE
-            if (expanded && next != OverlayMode.AUTO_HIDE) collapse()
-            applyModeFlags()
-            applyBallSize()
-            safeUpdateLayout()
-            onModeChanged(next)
-            OverlayLog.i("Overlay mode -> ${next.label}")
-        }
+        hidden = false
+        root.visibility = View.VISIBLE
+        collapse()
+        ball()
     }
 
     fun currentBounds(): Rect? {
         if (!attached || root.visibility != View.VISIBLE) return null
-        val out = IntArray(2)
-        root.getLocationOnScreen(out)
-        val w = if (root.width > 0) root.width else layoutParams.width
-        val h = if (root.height > 0) root.height else layoutParams.height
-        return Rect(out[0] - dp(4), out[1] - dp(4), out[0] + w + dp(4), out[1] + h + dp(4))
+        val location = IntArray(2)
+        root.getLocationOnScreen(location)
+        return Rect(location[0], location[1], location[0] + root.width, location[1] + root.height)
+            .apply { inset(-dp(4), -dp(4)) }
     }
 
-    fun expandPanel() {
-        root.post {
-            if (!attached || executingHide) return@post
-            if (expanded) return@post
-            expanded = true
-            root.removeAllViews()
-            root.addView(panelView)
-            val screenW = wm.maximumWindowMetrics.bounds.width()
-            layoutParams.width = min(dp(340), screenW - dp(24))
-            layoutParams.height = WindowManager.LayoutParams.WRAP_CONTENT
-            layoutParams.x = layoutParams.x.coerceIn(dp(8), max(dp(8), screenW - layoutParams.width - dp(8)))
-            layoutParams.flags = (layoutParams.flags and
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() and
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
-            safeUpdateLayout()
-            setStatus(status)
-            logView.text = OverlayLog.snapshot().takeLast(12).joinToString("\n")
-        }
+    fun refresh() {
+        if (expanded) expandPanel() else ball()
+    }
+
+    fun voiceResult(text: String?) {
+        if (!text.isNullOrBlank()) draft = (draft + text).take(4096)
+        expandPanel()
+    }
+
+    private fun update() {
+        if (attached) runCatching { wm.updateViewLayout(root, windowParams) }
     }
 
     fun collapse() {
         if (!expanded) return
         expanded = false
-        hideKeyboard()
-        renderCollapsed()
+        ime.hideSoftInputFromWindow(root.windowToken, 0)
+        ball()
     }
 
-    private fun renderCollapsed() {
+    @SuppressLint("RtlHardcoded") // Drag positions use physical screen coordinates.
+    private fun ball() = with(context) {
         root.removeAllViews()
-        root.addView(ballView)
-        applyBallSize()
-        applyModeFlags()
-        safeUpdateLayout()
-    }
-
-    private fun isSessionActive(): Boolean =
-        status != SessionStatus.DISCONNECTED && status != SessionStatus.ERROR
-
-    private fun applyBallSize() {
-        val mini = mode != OverlayMode.AUTO_HIDE || isSessionActive()
-        val size = if (mini) dp(30) else dp(48)
-        layoutParams.width = size
-        layoutParams.height = size
-        ballView.textSize = if (mini) 9f else 16f
-        val bounds = wm.maximumWindowMetrics.bounds
-        if (layoutParams.x + size > bounds.width()) {
-            layoutParams.x = (bounds.width() - size - dp(8)).coerceAtLeast(0)
+        val size = dp(if (mode == OverlayMode.MINI_BALL || status.active) 48 else 56)
+        val running = status == SessionStatus.CONNECTING || status == SessionStatus.EXECUTING
+        val strip = running && mode == OverlayMode.AUTO_HIDE && !hidden
+        val width = if (strip) dp(if (resources.configuration.fontScale > 1.4f) 196 else 136) else size
+        windowParams.width = width + dp(8)
+        windowParams.height = size + dp(8)
+        windowParams.gravity = Gravity.TOP or Gravity.LEFT
+        windowParams.fitInsetsTypes = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+        windowParams.flags = LayoutParams.FLAG_NOT_FOCUSABLE
+        if (mode == OverlayMode.SECURE_BALL) windowParams.flags = windowParams.flags or LayoutParams.FLAG_SECURE
+        if (hidden || mode == OverlayMode.PASS_THROUGH) {
+            windowParams.flags = windowParams.flags or LayoutParams.FLAG_NOT_TOUCHABLE
         }
-    }
-
-    private fun safeUpdateLayout() {
-        if (!attached) return
-        val bounds = wm.maximumWindowMetrics.bounds
-        if (layoutParams.width > 0) {
-            layoutParams.x = layoutParams.x.coerceIn(0, (bounds.width() - layoutParams.width).coerceAtLeast(0))
-        }
-        if (layoutParams.height > 0) {
-            layoutParams.y = layoutParams.y.coerceIn(0, (bounds.height() - layoutParams.height).coerceAtLeast(0))
-        }
-        runCatching { wm.updateViewLayout(root, layoutParams) }
-    }
-
-    private fun applyModeFlags() {
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        if (mode == OverlayMode.SECURE_BALL) {
-            flags = flags or WindowManager.LayoutParams.FLAG_SECURE
-        }
-        if (mode == OverlayMode.PASS_THROUGH) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        layoutParams.flags = flags
-    }
-
-    private fun hideKeyboard() {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(root.windowToken, 0)
-    }
-
-    private fun buildViews() {
-        ballView = TextView(context).apply {
-            text = "S"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#111111"))
-                setStroke(dp(1), Color.parseColor("#FFFFFF"))
+        val bounds = available
+        windowParams.x = if (right) (bounds.width() - windowParams.width).coerceAtLeast(0) else 0
+        windowParams.y = ((bounds.height() - windowParams.height).coerceAtLeast(0) * fraction).toInt()
+        val control = when (status) {
+            SessionStatus.CONNECTING, SessionStatus.EXECUTING -> if (strip) stack(false).apply {
+                action(ink, click = onStartStop)
+                contentDescription = "${status.label}，停止会话"
+                setPadding(dp(14), 0, 0, 0)
+                put(label(status.label, 15, paper, true), w = 0, weight = 1f)
+                put(icon(Glyph.STOP, fill = ink), w = dp(44), h = dp(48))
+            } else icon(Glyph.STOP, "停止会话", ink, onStartStop)
+            SessionStatus.ERROR -> icon(Glyph.RETRY, "连接中断，展开重试", paper) { expandPanel() }
+            else -> Brand(context).apply {
+                action(paper) { expandPanel() }
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                contentDescription = "${status.label}，展开指令条"
             }
-            elevation = dp(8).toFloat()
         }
+        control.elevation = dp(3).toFloat()
+        drag(control)
+        root.addView(control, FrameLayout.LayoutParams(width, size, Gravity.CENTER))
+        update()
+    }
 
-        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        var downRawX = 0f
-        var downRawY = 0f
-        var startX = 0
-        var startY = 0
+    @SuppressLint("ClickableViewAccessibility")
+    private fun drag(control: View) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var x = 0f
+        var y = 0f
+        var left = 0
+        var top = 0
         var moved = false
-
-        ballView.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
+        control.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downRawX = ev.rawX
-                    downRawY = ev.rawY
-                    startX = layoutParams.x
-                    startY = layoutParams.y
+                    x = event.rawX
+                    y = event.rawY
+                    left = windowParams.x
+                    top = windowParams.y
                     moved = false
-                    true
+                    view.isPressed = true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - downRawX
-                    val dy = ev.rawY - downRawY
-                    if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) moved = true
-                    if (moved) {
-                        val bounds = wm.maximumWindowMetrics.bounds
-                        layoutParams.x = (startX + dx.toInt()).coerceIn(0, bounds.width() - layoutParams.width)
-                        layoutParams.y = (startY + dy.toInt()).coerceIn(0, bounds.height() - layoutParams.height)
-                        wm.updateViewLayout(root, layoutParams)
+                    val dx = event.rawX - x
+                    val dy = event.rawY - y
+                    if (moved || hypot(dx, dy) > slop) {
+                        moved = true
+                        view.isPressed = false
+                        val b = available
+                        windowParams.x = (left + dx.toInt()).coerceIn(0, (b.width() - windowParams.width).coerceAtLeast(0))
+                        windowParams.y = (top + dy.toInt()).coerceIn(0, (b.height() - windowParams.height).coerceAtLeast(0))
+                        update()
                     }
-                    true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        expandPanel()
-                    } else {
-                        val bounds = wm.maximumWindowMetrics.bounds
-                        val mid = layoutParams.x + layoutParams.width / 2
-                        layoutParams.x = if (mid < bounds.width() / 2) dp(8) else bounds.width() - layoutParams.width - dp(8)
-                        wm.updateViewLayout(root, layoutParams)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.isPressed = false
+                    if (moved && event.actionMasked == MotionEvent.ACTION_UP) {
+                        val b = available
+                        right = windowParams.x + windowParams.width / 2 >= b.width() / 2
+                        fraction = windowParams.y.toFloat() / (b.height() - windowParams.height).coerceAtLeast(1)
+                        windowParams.x = if (right) (b.width() - windowParams.width).coerceAtLeast(0) else 0
+                        update()
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        root.post { if (view.isAttachedToWindow) view.performClick() }
                     }
-                    true
                 }
-                else -> false
             }
+            true
         }
+    }
 
-        panelView = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#E4E4E7"))
-            }
-            elevation = dp(16).toFloat()
+    fun expandPanel() {
+        if (!attached || hidden) return
+        expanded = true
+        windowParams.width = min(dp(520), available.width() - dp(16))
+        windowParams.height = LayoutParams.WRAP_CONTENT
+        windowParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        windowParams.fitInsetsTypes = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+        windowParams.x = 0
+        windowParams.y = dp(8)
+        windowParams.flags = LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        if (draft.isNotEmpty() || mode == OverlayMode.SECURE_BALL) {
+            windowParams.flags = windowParams.flags or LayoutParams.FLAG_SECURE
         }
+        root.removeAllViews()
+        val panel = with(context) {
+            stack().apply {
+                isFocusableInTouchMode = true
+                background = shape(paper, 30, true)
+                setPadding(dp(8), dp(6), dp(8), dp(8))
+                put(stack(false).apply {
+                    put(icon(Glyph.CLOSE, "收起指令条") { collapse() }, w = dp(48), h = dp(48))
+                    put(label(status.label, 16, if (status == SessionStatus.ERROR) alert else muted).apply {
+                        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    }, w = 0, weight = 1f)
+                    val symbol = when (status) {
+                        SessionStatus.ERROR -> Glyph.RETRY
+                        SessionStatus.DISCONNECTED -> Glyph.PLAY
+                        else -> Glyph.STOP
+                    }
+                    val title = when (symbol) {
+                        Glyph.RETRY -> "重新连接"
+                        Glyph.PLAY -> "开始会话"
+                        else -> "停止会话"
+                    }
+                    put(icon(symbol, title, if (status.active) ink else soft) {
+                        collapse()
+                        onStartStop()
+                    }, w = dp(48), h = dp(48))
+                })
+                if (status != SessionStatus.CONNECTING && status != SessionStatus.EXECUTING) {
+                    put(composer(), 6)
+                }
+            }
+        }
+        root.addView(panel)
+        update()
+        panel.translationY = dp(8).toFloat()
+        panel.animate().translationY(0f).setDuration(160).start()
+    }
 
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(context).apply {
-            text = "Skyphone"
-            textSize = 17f
-            setTextColor(Color.parseColor("#111111"))
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        statusBadge = TextView(context).apply {
-            text = status.label
-            textSize = 12f
-            setPadding(dp(8), 0, dp(8), 0)
-        }
-        val collapseBtn = smallButton("收起") { collapse() }
-        header.addView(title)
-        header.addView(statusBadge)
-        header.addView(collapseBtn)
-        panelView.addView(header)
-
-        val inputRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(6))
-        }
-        inputEdit = EditText(context).apply {
-            hint = "输入任务，如：打开设置"
-            textSize = 13f
-            setTextColor(Color.parseColor("#111111"))
-            setHintTextColor(Color.parseColor("#9CA3AF"))
-            setSingleLine(true)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#F4F4F5"))
+    private fun composer() = with(context) {
+        stack(false).apply {
+            background = shape(soft, 28)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            val send = icon(Glyph.SEND, "发送", ink) {
+                val instruction = draft.trim()
+                if (instruction.isNotEmpty() && expanded) {
+                    draft = ""
+                    collapse()
+                    onSendText(instruction)
+                }
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                marginEnd = dp(8)
+            fun updateSend() {
+                send.isEnabled = draft.isNotBlank()
+                send.alpha = if (send.isEnabled) 1f else .3f
             }
-        }
-        val sendBtn = primaryButton("发送") {
-            val text = inputEdit.text.toString().trim()
-            if (text.isNotEmpty()) {
-                onSendText(text)
-                inputEdit.text.clear()
-                hideKeyboard()
+            put(icon(Glyph.MIC, "语音输入") {
                 collapse()
+                context.startActivity(Intent(context, VoiceActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }, w = dp(48), h = dp(48))
+            val input = EditText(context).apply {
+                background = null
+                hint = "输入指令"
+                textSize = 17f
+                setTextColor(ink)
+                setHintTextColor(muted)
+                setPadding(dp(4), 0, dp(4), 0)
+                minimumHeight = dp(48)
+                setSingleLine()
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                    EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                filters = arrayOf(android.text.InputFilter.LengthFilter(4096))
+                setText(draft)
+                setSelection(length())
+                doAfterTextChanged {
+                    draft = it.toString()
+                    updateSend()
+                }
+                setOnEditorActionListener { _, action, _ ->
+                    if (action == EditorInfo.IME_ACTION_SEND && send.isEnabled) send.performClick() else false
+                }
             }
-        }
-        inputRow.addView(inputEdit)
-        inputRow.addView(sendBtn)
-        panelView.addView(inputRow)
-
-        startStopBtn = primaryButton(if (status == SessionStatus.DISCONNECTED || status == SessionStatus.ERROR) "开始会话" else "停止会话") {
-            onStartStop()
-        }
-        panelView.addView(startStopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)))
-
-        val modeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(2))
-        }
-        for (m in OverlayMode.entries) {
-            val b = smallButton(m.label) { setMode(m) }
-            modeRow.addView(b, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                marginEnd = dp(4)
-            })
-        }
-        panelView.addView(modeRow)
-
-        val toolRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        toolRow.addView(smallButton("保存采屏帧") {
-            collapse()
-            root.postDelayed({ onSnapshot() }, 350L)
-        }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-        toolRow.addView(smallButton("自检手势") { onSelfTest() }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-        toolRow.addView(smallButton("权限引导") { onOpenPermissions() }, LinearLayout.LayoutParams(0, dp(34), 1f))
-        panelView.addView(toolRow)
-
-        logView = TextView(context).apply {
-            textSize = 10f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#3F3F46"))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            movementMethod = ScrollingMovementMethod()
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#FAFAFA"))
+            input.isFocusableInTouchMode = true
+            input.setOnFocusChangeListener { _, focused ->
+                if (focused && expanded) {
+                    windowParams.flags = windowParams.flags or LayoutParams.FLAG_SECURE
+                    update()
+                }
             }
+            put(input, w = 0, weight = 1f)
+            updateSend()
+            put(send, w = dp(48), h = dp(48))
         }
-        val scroll = ScrollView(context).apply {
-            addView(logView)
-        }
-        panelView.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(130)))
-    }
-
-    private fun primaryButton(label: String, onClick: () -> Unit): Button = Button(context).apply {
-        text = label
-        textSize = 13f
-        isAllCaps = false
-        setTextColor(Color.WHITE)
-        setPadding(dp(14), 0, dp(14), 0)
-        background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            setColor(Color.parseColor("#111111"))
-        }
-        setOnClickListener { onClick() }
-    }
-
-    private fun smallButton(label: String, onClick: () -> Unit): Button = Button(context).apply {
-        text = label
-        textSize = 11f
-        isAllCaps = false
-        setTextColor(Color.parseColor("#18181B"))
-        setPadding(dp(6), 0, dp(6), 0)
-        background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(Color.parseColor("#F4F4F5"))
-            setStroke(dp(1), Color.parseColor("#E4E4E7"))
-        }
-        setOnClickListener { onClick() }
     }
 }

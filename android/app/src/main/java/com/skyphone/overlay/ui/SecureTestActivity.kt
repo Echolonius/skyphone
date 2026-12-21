@@ -1,38 +1,22 @@
 package com.skyphone.overlay.ui
 
 import android.app.Activity
-import android.graphics.Color
 import android.os.Bundle
-import android.view.Gravity
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.TextView
-import com.skyphone.overlay.OverlayLog
 
 class SecureTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        OverlayLog.i("SecureTestActivity opened with FLAG_SECURE")
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#111827"))
-            setPadding(48, 48, 48, 48)
-        }
-        layout.addView(TextView(this).apply {
-            text = "FLAG_SECURE 测试页面"
-            textSize = 24f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+        setContentView(android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            addView(stack().apply {
+                setPadding(dp(24), dp(48), dp(24), dp(48))
+                put(label("防截屏测试", 26, bold = true))
+                put(label("已开启 FLAG_SECURE。检查保存的画面是否隐藏此页。", 16, muted), 16)
+                put(button("保存当前画面", true) { confirmSnapshot() }, 24)
+                put(button("返回") { finish() }, 12)
+            })
         })
-        layout.addView(TextView(this).apply {
-            text = "此窗口已设置 WindowManager.LayoutParams.FLAG_SECURE。\n请通过悬浮面板或 ADB 触发「保存采屏帧」，验证 MediaProjection 是否输出黑帧。"
-            textSize = 15f
-            setTextColor(Color.parseColor("#D1D5DB"))
-            gravity = Gravity.CENTER
-            setPadding(0, 32, 0, 0)
-        })
-        setContentView(layout)
     }
 }

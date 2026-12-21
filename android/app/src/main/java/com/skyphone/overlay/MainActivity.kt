@@ -2,439 +2,408 @@ package com.skyphone.overlay
 
 import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
-import android.content.Context
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.method.ScrollingMovementMethod
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.view.*
+import android.view.ViewGroup.LayoutParams.*
+import android.widget.*
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
 import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.service.OverlayService
-import com.skyphone.overlay.ui.SecureTestActivity
-import com.skyphone.overlay.ui.SessionStatus
+import com.skyphone.overlay.ui.*
+import kotlinx.coroutines.*
+
+enum class Page { HOME, GUIDE, SETTINGS, ACCOUNT, NETWORK, TOOLS, LOG }
 
 class MainActivity : Activity() {
-
     companion object {
         const val EXTRA_AUTO_REQUEST_CAPTURE = "auto_request_capture"
-        const val EXTRA_INITIAL_TEXT = "initial_text"
-        private const val REQ_CAPTURE = 2001
+        private const val CAPTURE = 201
+        private const val IMPORT = 202
+        private const val NOTIFY = 203
     }
 
-    private val density by lazy { resources.displayMetrics.density }
-    private fun dp(v: Int): Int = (v * density + 0.5f).toInt()
-
-    private lateinit var overlayPermStatus: TextView
-    private lateinit var a11yPermStatus: TextView
-    private lateinit var capturePermStatus: TextView
-    private lateinit var authStatus: TextView
-    private lateinit var proxyEdit: EditText
-    private lateinit var endpointEdit: EditText
-    private lateinit var taskEdit: EditText
-    private lateinit var chineseTestEdit: EditText
-    private lateinit var singleAppCheck: CheckBox
-    private lateinit var logText: TextView
-    private var pendingInitialText: String? = null
-    @Volatile
-    private var captureRequestInFlight: Boolean = false
-
-    private val logListener: (String) -> Unit = {
-        runOnUiThread {
-            if (::logText.isInitialized) {
-                logText.text = OverlayLog.snapshot().takeLast(35).joinToString("\n")
-            }
-        }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_CAPTURE) return
-        captureRequestInFlight = false
-        if (resultCode == RESULT_OK && data != null) {
-            capturePermStatus.text = "录屏授权：已授予（本次会话有效）"
-            capturePermStatus.setTextColor(Color.parseColor("#15803D"))
-            val svcIntent = Intent(this, OverlayService::class.java).apply {
-                action = OverlayService.ACTION_START_SESSION
-                putExtra(OverlayService.EXTRA_RESULT_CODE, resultCode)
-                putExtra(OverlayService.EXTRA_RESULT_DATA, data)
-                putExtra(OverlayService.EXTRA_TEXT, pendingInitialText)
-            }
-            startForegroundService(svcIntent)
-            Toast.makeText(this, "已启动 Skydive 会话，可切到其他应用操作", Toast.LENGTH_SHORT).show()
-        } else {
-            capturePermStatus.text = "录屏授权：已取消"
-            capturePermStatus.setTextColor(Color.parseColor("#B91C1C"))
-            OverlayLog.w("用户取消了 MediaProjection 录屏授权")
-        }
-    }
+    val prefs by lazy { getSharedPreferences("skyphone_prefs", MODE_PRIVATE) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var frame: FrameLayout
+    private var page = Page.HOME
+    private var stage = 0
+    private var replay = false
+    private var accountFromHome = false
+    var account = Account.MISSING
+        private set
+    private var cancelled = false
+    private var capturing = false
+    private var waiting: Step? = null
+    private var initialText: String? = null
+    private var rendered: Step? = null
+    private var resumed = false
+    var busy = false
+        private set
+    private val status get() = OverlayService.status
+    private fun step() = nextStep(status, account, Settings.canDrawOverlays(this),
+        SkyAccessibilityService.instance != null, OverlayService.instance != null, cancelled)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        OverlayLog.i("MainActivity created (SDK=${android.os.Build.VERSION.SDK_INT}, device=${android.os.Build.MODEL})")
-        buildUi()
-        OverlayLog.addListener(logListener)
-        handleIntent(intent)
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+        window.setDecorFitsSystemWindows(false)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        frame = FrameLayout(this).apply {
+            setBackgroundColor(paper)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or
+                    WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
         }
+        setContentView(frame)
+        page = if (prefs.getBoolean("guided", false)) Page.HOME else Page.GUIDE
+        savedInstanceState?.let {
+            page = Page.valueOf(it.getString("page")!!)
+            stage = it.getInt("stage")
+            cancelled = it.getBoolean("cancelled")
+            capturing = it.getBoolean("capturing")
+            replay = it.getBoolean("replay")
+            accountFromHome = it.getBoolean("accountFromHome")
+            waiting = it.getString("waiting")?.let(Step::valueOf)
+        }
+        initialText = lastNonConfigurationInstance as? String
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
+        refreshAccount()
+        show(page)
+        if (savedInstanceState == null) handle(intent)
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any? = initialText
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("page", page.name)
+        out.putInt("stage", stage)
+        out.putBoolean("replay", replay)
+        out.putBoolean("accountFromHome", accountFromHome)
+        out.putBoolean("cancelled", cancelled)
+        out.putBoolean("capturing", capturing)
+        out.putString("waiting", waiting?.name)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntent(intent)
+        handle(intent)
     }
 
-    private fun handleIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_AUTO_REQUEST_CAPTURE, false) == true) {
+    private fun handle(intent: Intent) {
+        if (intent.getBooleanExtra(EXTRA_AUTO_REQUEST_CAPTURE, false) && !status.active && !capturing &&
+            OverlayService.instance?.consumeCaptureRequest() == true) {
             intent.removeExtra(EXTRA_AUTO_REQUEST_CAPTURE)
-            if (OverlayService.status == SessionStatus.CONNECTING ||
-                OverlayService.status == SessionStatus.CONNECTED ||
-                OverlayService.status == SessionStatus.EXECUTING
-            ) {
-                OverlayLog.i("会话已在运行，跳过重复录屏授权请求")
-                return
+            initialText = OverlayService.instance?.takePendingInstruction()
+            refreshAccount()
+            show(Page.HOME)
+            if (step() in listOf(Step.READY, Step.FLOATING, Step.CANCELLED, Step.RETRY)) capture()
+        } else if (status.active && !capturing) show(Page.HOME)
+    }
+
+    fun refreshAccount() {
+        val creds = AuthManager.load(this)
+        account = when {
+            creds == null -> Account.MISSING
+            creds.isExpired() || OverlayService.accountRejected -> Account.EXPIRED
+            else -> Account.READY
+        }
+    }
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            if (!resumed) return
+            if (page == Page.HOME) {
+                val current = step()
+                if (current != rendered) show(Page.HOME)
+                if (waiting == Step.ACCESS && SkyAccessibilityService.instance != null) {
+                    waiting = null
+                    if (current == Step.READY) enableBall()
+                }
             }
-            pendingInitialText = intent.getStringExtra(EXTRA_INITIAL_TEXT) ?: taskEdit.text.toString()
-            requestScreenCapture()
+            frame.removeCallbacks(this)
+            if (page == Page.HOME) frame.postDelayed(this, 500)
         }
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatuses()
+        resumed = true
+        refreshAccount()
+        if (page == Page.SETTINGS || page == Page.ACCOUNT && !busy) show(page)
+        if (page == Page.HOME && waiting == Step.OVERLAY) {
+            waiting = null
+            if (step() == Step.READY) enableBall()
+        }
+        frame.removeCallbacks(refresh)
+        refresh.run()
+    }
+
+    override fun onPause() {
+        resumed = false
+        frame.removeCallbacks(refresh)
+        super.onPause()
     }
 
     override fun onDestroy() {
-        OverlayLog.removeListener(logListener)
+        scope.cancel()
         super.onDestroy()
     }
 
-    private fun buildUi() {
-        val prefs = getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.WHITE)
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(32))
-        }
-        scroll.addView(root)
-
-        root.addView(TextView(this).apply {
-            text = "Skyphone 安卓悬浮窗"
-            textSize = 24f
-            setTextColor(Color.parseColor("#111111"))
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        })
-        root.addView(TextView(this).apply {
-            text = "本机 MediaProjection 采屏 → Skydive WebRTC → 无障碍触控注入"
-            textSize = 13f
-            setTextColor(Color.parseColor("#52525B"))
-            setPadding(0, dp(4), 0, dp(20))
-        })
-
-        root.addView(sectionTitle("1. 权限引导（首次需全部开启）"))
-
-        overlayPermStatus = addPermissionRow(root, "悬浮窗权限", "检查中...") {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName"),
-            )
-            startActivity(intent)
-        }
-        a11yPermStatus = addPermissionRow(root, "无障碍服务", "检查中...") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        root.addView(TextView(this).apply {
-            text = "侧载提示（Android 13+）：若开启无障碍提示「受限制的设置」，请进入系统设置 → 应用 → Skyphone Overlay → 右上角菜单 → 允许受限制的设置；调试可用 adb appops 授权。"
-            textSize = 11f
-            setTextColor(Color.parseColor("#71717A"))
-            setPadding(0, dp(4), 0, dp(8))
-        })
-        capturePermStatus = addPermissionRow(root, "录屏（MediaProjection）", "每次开始会话时系统弹窗确认") {
-            pendingInitialText = taskEdit.text.toString().trim().ifEmpty { null }
-            requestScreenCapture()
-        }
-
-        singleAppCheck = CheckBox(this).apply {
-            text = "使用系统默认单应用采集弹窗（不勾选则默认整屏 MediaProjectionConfig）"
-            textSize = 12f
-            setTextColor(Color.parseColor("#27272A"))
-            setPadding(0, dp(4), 0, dp(12))
-        }
-        root.addView(singleAppCheck)
-
-        root.addView(sectionTitle("2. 会话与调试配置"))
-        authStatus = TextView(this).apply {
-            text = "登录凭证：检查中..."
-            textSize = 13f
-            setTextColor(Color.parseColor("#27272A"))
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        root.addView(authStatus)
-
-        root.addView(outlineButton("从外部中转目录导入调试凭证（导入后立即删除中转文件）") {
-            val creds = AuthManager.load(this)
-            if (creds != null) {
-                Toast.makeText(this, "导入成功（plan=${creds.planType}）", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "未找到 auth_import.json 或 auth.json", Toast.LENGTH_SHORT).show()
+    fun back() {
+        when (page) {
+            Page.GUIDE -> if (stage == 0) finishGuide() else {
+                stage--
+                show(Page.GUIDE)
             }
-            refreshStatuses()
-        })
-
-        root.addView(fieldLabel("HTTP 代理（可选，调试用 adb reverse tcp:7890 tcp:7890）"))
-        proxyEdit = EditText(this).apply {
-            hint = "如 http://127.0.0.1:7890 （留空直连）"
-            setText(prefs.getString("http_proxy", ""))
-            textSize = 13f
-            setSingleLine(true)
-        }
-        root.addView(proxyEdit)
-
-        root.addView(fieldLabel("Skydive 握手地址"))
-        endpointEdit = EditText(this).apply {
-            setText(prefs.getString("sd_url", SkydiveApi.DEFAULT_SD_URL))
-            textSize = 13f
-            setSingleLine(true)
-        }
-        root.addView(endpointEdit)
-
-        val fastestCheck = CheckBox(this).apply {
-            text = "Fastest 模式（model=sd-ultrafast，额度消耗最高 10×）"
-            textSize = 12f
-            setTextColor(Color.parseColor("#27272A"))
-            isChecked = prefs.getString("speed_tier", "default") == "ultrafast"
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putString("speed_tier", if (checked) "ultrafast" else "default").apply()
-                OverlayLog.i("Speed tier -> ${if (checked) "ultrafast (sd-ultrafast)" else "default (sd-fast)"}")
+            Page.HOME -> {
+                initialText = null
+                cancelled = false
+                waiting = null
+                moveTaskToBack(true)
             }
+            Page.SETTINGS -> show(Page.HOME)
+            Page.LOG -> show(Page.TOOLS)
+            Page.ACCOUNT -> show(if (accountFromHome) Page.HOME else Page.SETTINGS)
+            else -> show(Page.SETTINGS)
         }
-        root.addView(fastestCheck)
+    }
 
-        root.addView(primaryButton("保存网络配置并显示悬浮球") {
-            prefs.edit()
-                .putString("http_proxy", proxyEdit.text.toString().trim())
-                .putString("sd_url", endpointEdit.text.toString().trim().ifEmpty { SkydiveApi.DEFAULT_SD_URL })
-                .apply()
-            startForegroundService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SHOW_OVERLAY))
-            Toast.makeText(this, "悬浮球已显示，可拖动或点击展开", Toast.LENGTH_SHORT).show()
-        })
+    fun startGuide() {
+        stage = 0
+        replay = true
+        show(Page.GUIDE)
+    }
 
-        root.addView(sectionTitle("3. 发起 Skydive 任务"))
-        taskEdit = EditText(this).apply {
-            hint = "例如：打开设置，进入关于手机"
-            textSize = 14f
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        root.addView(taskEdit)
+    private fun finishGuide() {
+        prefs.edit().putBoolean("guided", true).apply()
+        show(if (replay) Page.SETTINGS else Page.HOME)
+    }
 
-        root.addView(primaryButton("开始会话并发送任务") {
-            prefs.edit()
-                .putString("http_proxy", proxyEdit.text.toString().trim())
-                .putString("sd_url", endpointEdit.text.toString().trim().ifEmpty { SkydiveApi.DEFAULT_SD_URL })
-                .apply()
-            startForegroundService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SHOW_OVERLAY))
-            if (OverlayService.status == SessionStatus.CONNECTED || OverlayService.status == SessionStatus.EXECUTING) {
-                val text = taskEdit.text.toString().trim()
-                if (text.isNotEmpty()) {
-                    startService(Intent(this, OverlayService::class.java).apply {
-                        action = OverlayService.ACTION_SEND_TEXT
-                        putExtra(OverlayService.EXTRA_TEXT, text)
-                    })
+    fun show(target: Page) {
+        if (target == Page.ACCOUNT) accountFromHome = page == Page.HOME || page == Page.ACCOUNT && accountFromHome
+        if (target != page) window.insetsController?.hide(WindowInsets.Type.ime())
+        page = target
+        frame.removeCallbacks(refresh)
+        if (resumed && page == Page.HOME) frame.postDelayed(refresh, 500)
+        if (page in setOf(Page.NETWORK, Page.LOG, Page.ACCOUNT)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val content = when (target) {
+            Page.HOME -> home()
+            Page.GUIDE -> guide(stage, {
+                if (stage == 3) finishGuide() else {
+                    stage++
+                    show(Page.GUIDE)
                 }
-            } else {
-                pendingInitialText = taskEdit.text.toString().trim().ifEmpty { null }
-                requestScreenCapture()
-            }
-        })
-        root.addView(outlineButton("停止会话") {
-            startService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_STOP_SESSION))
-        })
-
-        root.addView(sectionTitle("4. 真机验证工具"))
-        val toolRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        toolRow1.addView(outlineButton("保存采屏帧") {
-            startService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SAVE_SNAPSHOT))
-        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
-        toolRow1.addView(outlineButton("FLAG_SECURE 测试页") {
-            startActivity(Intent(this, SecureTestActivity::class.java))
-        }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        root.addView(toolRow1)
-
-        root.addView(fieldLabel("中文输入测试框（点击聚焦后点击下方按钮）"))
-        chineseTestEdit = EditText(this).apply {
-            hint = "点击这里聚焦输入框"
-            textSize = 14f
+            }, ::finishGuide)
+            else -> settingsPage(target)
         }
-        root.addView(chineseTestEdit)
-        root.addView(outlineButton("通过无障碍注入中文「你好，Skyphone」") {
-            chineseTestEdit.requestFocus()
-            chineseTestEdit.postDelayed({
-                val svc = SkyAccessibilityService.instance
-                if (svc == null) {
-                    OverlayLog.e("中文测试失败：无障碍未开启")
-                } else {
-                    val mode = svc.typeText("你好，Skyphone")
-                    OverlayLog.i("中文注入结果 mode=$mode currentText=${chineseTestEdit.text}")
+        val margin = if (resources.configuration.screenWidthDp < 360) 16 else 24
+        content.setPadding(dp(margin), dp(10), dp(margin), dp(28))
+        val scroller = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }
+        frame.removeAllViews()
+        frame.addView(scroller, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER).apply {
+            val limit = if (wide && page == Page.HOME) 780 else 520
+            if (resources.configuration.screenWidthDp > limit) width = dp(limit)
+        })
+        scroller.alpha = .55f
+        scroller.animate().alpha(1f).setDuration(160).start()
+    }
+
+    private val wide get() = resources.configuration.screenWidthDp >= 560 &&
+        resources.configuration.screenHeightDp < 520
+
+    private fun home() = stack().apply {
+        val current = step()
+        rendered = current
+        val fast = SkydiveApi.resolveModel(prefs.getString("speed_tier", null)) == SkydiveApi.ULTRAFAST_MODEL
+        put(stack(false).apply {
+            put(label("Skyphone", 22, bold = true).apply { gravity = Gravity.START }, w = 0, weight = 1f)
+            put(icon(Glyph.SETTINGS, "设置", soft) { show(Page.SETTINGS) }, w = dp(48), h = dp(48))
+        })
+        val identity = stack().apply {
+            val size = if (wide) 74 else 112
+            put(Brand(context), w = dp(size), h = dp(size))
+            put(label(current.title, if (wide) 24 else 30, bold = true).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                isAccessibilityHeading = true
+            }, if (wide) 14 else 28)
+        }
+        val controls = stack().apply {
+            val vertical = !wide && resources.configuration.fontScale > 1.55f
+            put(stack(vertical).apply {
+                background = shape(soft, 28)
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                for (option in listOf("Default", "Fastest")) {
+                    val selected = (option == "Fastest") == fast
+                    val item = label(option, 16, if (selected) ink else muted, selected).apply {
+                        isSelected = selected
+                        action(if (selected) paper else android.graphics.Color.TRANSPARENT) {
+                            if (!selected) {
+                                prefs.edit().putString("speed_tier", if (fast) "default" else "ultrafast").apply()
+                                show(Page.HOME)
+                            }
+                        }
+                        if (selected) elevation = dp(1).toFloat()
+                    }
+                    if (vertical) put(item) else put(item, w = 0, weight = 1f)
                 }
-            }, 250)
-        })
+            }, w = if (wide) MATCH_PARENT else minOf(dp(260), dp(resources.configuration.screenWidthDp - 48)))
+            val hint = listOfNotNull(if (fast) "用量最高约 10×" else null,
+                if (status.active) "切换速度下次会话生效" else null).joinToString(" · ")
+            put(label(hint, 15, muted).apply { minimumHeight = dp(28) }, 6)
+            put(button(if (capturing) "等待授权…" else current.action, true) {
+                if (current == step() && !capturing) proceed(current)
+            }.apply { isEnabled = !capturing }, 16)
+        }
+        if (wide) {
+            put(stack(false).apply {
+                put(identity, w = 0, weight = 1f)
+                put(View(context), w = dp(20), h = 1)
+                put(controls, w = 0, weight = 1f)
+            }, 12, weight = 1f)
+        } else {
+            put(View(context), h = dp(24), weight = 1f)
+            put(identity)
+            put(View(context), h = dp(36), weight = 1.15f)
+            put(controls)
+        }
+    }
 
-        root.addView(sectionTitle("状态日志（已脱敏）"))
-        logText = TextView(this).apply {
-            textSize = 10f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#27272A"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            movementMethod = ScrollingMovementMethod()
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#F4F4F5"))
+    private fun proceed(current: Step) {
+        when (current) {
+            Step.ACCOUNT, Step.EXPIRED -> show(Page.ACCOUNT)
+            Step.OVERLAY, Step.ACCESS -> {
+                val overlay = current == Step.OVERLAY
+                AlertDialog.Builder(this)
+                    .setTitle(current.title)
+                    .setMessage(if (overlay) "在系统列表里选择 Skyphone，允许在其他应用上层显示指令条。"
+                        else "在已安装的服务中开启 Skyphone，允许它按你的指令点按、滑动和输入文字。")
+                    .setPositiveButton("前往设置") { _, _ ->
+                        waiting = current
+                        open(if (overlay) Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                            else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }.setNegativeButton("稍后", null).show()
             }
-            text = OverlayLog.snapshot().takeLast(35).joinToString("\n")
-        }
-        root.addView(logText)
-
-        setContentView(scroll)
-    }
-
-    private fun requestScreenCapture() {
-        if (captureRequestInFlight) {
-            OverlayLog.w("录屏授权弹窗已在显示中，忽略重复请求")
-            return
-        }
-        captureRequestInFlight = true
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val intent = if (singleAppCheck.isChecked) {
-            OverlayLog.i("Launching MediaProjection consent (system default / single-app chooser)")
-            mpm.createScreenCaptureIntent()
-        } else {
-            OverlayLog.i("Launching MediaProjection consent (MediaProjectionConfig.createConfigForDefaultDisplay)")
-            mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        }
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, REQ_CAPTURE)
-    }
-
-    private fun refreshStatuses() {
-        val overlayOk = Settings.canDrawOverlays(this)
-        overlayPermStatus.text = if (overlayOk) "悬浮窗权限：已开启" else "悬浮窗权限：未开启"
-        overlayPermStatus.setTextColor(Color.parseColor(if (overlayOk) "#15803D" else "#B45309"))
-
-        val a11yOk = SkyAccessibilityService.instance != null || isAccessibilityEnabled()
-        a11yPermStatus.text = if (SkyAccessibilityService.instance != null) {
-            "无障碍服务：已连接"
-        } else if (a11yOk) {
-            "无障碍服务：已授权待连接"
-        } else {
-            "无障碍服务：未开启"
-        }
-        a11yPermStatus.setTextColor(Color.parseColor(if (a11yOk) "#15803D" else "#B45309"))
-
-        val creds = AuthManager.load(this)
-        authStatus.text = if (creds != null) {
-            OverlayLog.lastRedactedSecret = creds.accessToken
-            "登录凭证：已就绪 | plan=${creds.planType ?: "unknown"} | ${if (creds.isExpired()) "已过期" else "有效"} | 内置代理=${creds.proxy ?: "无"}"
-        } else {
-            "登录凭证：未导入（调试期可通过 adb push 到外部中转目录后点击上方导入）"
+            Step.READY -> enableBall()
+            Step.FLOATING -> if (initialText != null) capture() else {
+                OverlayService.instance?.openPanel()
+                moveTaskToBack(true)
+            }
+            Step.CONNECTING, Step.LIVE, Step.RUNNING -> OverlayService.instance?.stopSession("user_stop")
+            Step.CANCELLED, Step.RETRY -> capture()
         }
     }
 
-    private fun isAccessibilityEnabled(): Boolean {
-        val expected = ComponentName(this, SkyAccessibilityService::class.java).flattenToString()
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ?: return false
-        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+    private fun enableBall() {
+        if (!prefs.getBoolean("asked_notify", false) &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notify", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY)
+        } else showBall()
     }
 
-    private fun sectionTitle(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 16f
-        setTextColor(Color.parseColor("#111111"))
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
-        setPadding(0, dp(18), 0, dp(8))
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFY) showBall()
     }
 
-    private fun fieldLabel(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 12f
-        setTextColor(Color.parseColor("#52525B"))
-        setPadding(0, dp(8), 0, dp(4))
+    private fun showBall() {
+        if (step() != Step.READY) return
+        if (initialText != null) capture()
+        else startForegroundService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SHOW_OVERLAY))
     }
 
-    private fun addPermissionRow(
-        parent: LinearLayout,
-        label: String,
-        initial: String,
-        onClick: () -> Unit,
-    ): TextView {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val status = TextView(this).apply {
-            text = initial
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btn = outlineButton(label) { onClick() }
-        btn.layoutParams = LinearLayout.LayoutParams(dp(180), dp(40))
-        row.addView(status)
-        row.addView(btn)
-        parent.addView(row)
-        return status
+    fun open(intent: Intent) {
+        runCatching { startActivity(intent) }.onFailure { toast("无法打开，请从系统设置进入") }
     }
 
-    private fun primaryButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text
-        textSize = 13f
-        isAllCaps = false
-        setTextColor(Color.WHITE)
-        background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            setColor(Color.parseColor("#111111"))
-        }
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply {
-            topMargin = dp(8)
-        }
-        setOnClickListener { onClick() }
+    fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    @Suppress("DEPRECATION")
+    fun pickAccount() {
+        if (busy) return
+        runCatching {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }, IMPORT)
+        }.onFailure { toast("未找到文件选择器") }
     }
 
-    private fun outlineButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text
-        textSize = 12f
-        isAllCaps = false
-        setTextColor(Color.parseColor("#18181B"))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1), Color.parseColor("#D4D4D8"))
+    @Suppress("DEPRECATION")
+    private fun capture() {
+        if (capturing || status.active) return
+        capturing = true
+        show(Page.HOME)
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        runCatching {
+            val request = if (Build.VERSION.SDK_INT >= 34 && !prefs.getBoolean("single_app", false)) {
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else manager.createScreenCaptureIntent()
+            startActivityForResult(request, CAPTURE)
+        }.onFailure {
+            capturing = false
+            cancelled = true
+            show(Page.HOME)
         }
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply {
-            topMargin = dp(6)
+    }
+
+    @Deprecated("Activity result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == IMPORT) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            busy = true
+            show(Page.ACCOUNT)
+            scope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    runCatching {
+                        require(uri.scheme == "content")
+                        val raw = contentResolver.openInputStream(uri)!!.use { it.readNBytes(262145) }
+                        require(raw.size <= 262144)
+                        AuthManager.importAccount(applicationContext, raw.decodeToString())
+                    }.isSuccess
+                }
+                busy = false
+                if (imported) OverlayService.instance?.accountReplaced()
+                refreshAccount()
+                if (page == Page.ACCOUNT) {
+                    if (imported) back() else show(Page.ACCOUNT)
+                }
+                toast(if (imported) "账号已连接" else "文件无效或已过期，请重新选择")
+            }
+        } else if (requestCode == CAPTURE) {
+            capturing = false
+            cancelled = resultCode != RESULT_OK || data == null
+            if (!cancelled) {
+                startForegroundService(Intent(this, OverlayService::class.java).apply {
+                    action = OverlayService.ACTION_START_SESSION
+                    putExtra(OverlayService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(OverlayService.EXTRA_RESULT_DATA, data)
+                    putExtra(OverlayService.EXTRA_TEXT, initialText)
+                })
+                initialText = null
+                moveTaskToBack(true)
+            }
+            show(Page.HOME)
         }
-        setOnClickListener { onClick() }
     }
 }

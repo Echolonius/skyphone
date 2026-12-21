@@ -31,9 +31,12 @@ import com.skyphone.overlay.input.CommandExecutor
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
 import com.skyphone.overlay.net.SkydiveApi
+import com.skyphone.overlay.net.SkydiveHttpException
 import com.skyphone.overlay.ui.OverlayController
 import com.skyphone.overlay.ui.OverlayMode
 import com.skyphone.overlay.ui.SessionStatus
+import com.skyphone.overlay.ui.active
+import com.skyphone.overlay.R
 import com.skyphone.overlay.webrtc.RemoteCommandUpdate
 import com.skyphone.overlay.webrtc.RtcEvent
 import com.skyphone.overlay.webrtc.SkydiveRtcClient
@@ -74,6 +77,9 @@ class OverlayService : Service() {
         @Volatile
         var status: SessionStatus = SessionStatus.DISCONNECTED
             private set
+
+        var accountRejected = false
+            private set
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -88,7 +94,7 @@ class OverlayService : Service() {
     private var orientationListener: OrientationEventListener? = null
     private var displayListener: DisplayManager.DisplayListener? = null
     private var currentRotation: Int = -1
-    private var pendingProjectionGrant: Pair<Int, Intent>? = null
+    private var commandJob: Job? = null
     private val commandChannel = Channel<Pair<List<RemoteCommandUpdate>, Long>>(Channel.UNLIMITED)
     private var hideRunnable: Runnable? = null
     private var lastCommandAtMs = 0L
@@ -103,7 +109,9 @@ class OverlayService : Service() {
         }
         scope.launch {
             for ((updates, receivedAt) in commandChannel) {
-                processBatch(updates, receivedAt)
+                val job = launch { processBatch(updates, receivedAt) }
+                commandJob = job
+                job.join()
             }
         }
     }
@@ -122,7 +130,11 @@ class OverlayService : Service() {
                 val data: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 val text = intent.getStringExtra(EXTRA_TEXT)
                 if (code == Activity.RESULT_OK && data != null) {
-                    startSession(code, data, text)
+                    runCatching { startSession(code, data, text) }.onFailure {
+                        OverlayLog.e("屏幕共享启动失败", it)
+                        stopSession("projection_failed")
+                        setStatus(SessionStatus.ERROR)
+                    }
                 } else {
                     OverlayLog.w("MediaProjection 授权取消或数据为空")
                 }
@@ -147,6 +159,33 @@ class OverlayService : Service() {
         return START_STICKY
     }
 
+    fun accountReplaced() {
+        accountRejected = false
+    }
+
+    private fun requestCapture(instruction: String?) {
+        requestedCapture = true
+        pendingInstruction = instruction
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_AUTO_REQUEST_CAPTURE, true)
+        })
+    }
+
+    private var requestedCapture = false
+    fun consumeCaptureRequest() = requestedCapture.also { requestedCapture = false }
+    private var pendingInstruction: String? = null
+    fun takePendingInstruction() = pendingInstruction.also { pendingInstruction = null }
+    val mode get() = overlay?.mode ?: OverlayMode.AUTO_HIDE
+    fun changeMode(next: OverlayMode) = overlay?.setMode(next)
+    fun openPanel() = overlay?.expandPanel()
+    fun voiceResult(text: String?) = overlay?.voiceResult(text)
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlay?.refresh()
+    }
+
     private fun ensureOverlay() {
         if (!Settings.canDrawOverlays(this)) {
             OverlayLog.w("未授予悬浮窗权限 SYSTEM_ALERT_WINDOW")
@@ -156,25 +195,9 @@ class OverlayService : Service() {
             overlay = OverlayController(
                 context = this,
                 onStartStop = {
-                    if (status == SessionStatus.DISCONNECTED || status == SessionStatus.ERROR) {
-                        val i = Intent(this, MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            putExtra(MainActivity.EXTRA_AUTO_REQUEST_CAPTURE, true)
-                        }
-                        startActivity(i)
-                    } else {
-                        stopSession("overlay_button")
-                    }
+                    if (status.active) stopSession("overlay_button") else requestCapture(null)
                 },
                 onSendText = { text -> sendUserInstruction(text) },
-                onOpenPermissions = {
-                    val i = Intent(this, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                    startActivity(i)
-                },
-                onSnapshot = { saveCaptureSnapshot("panel") },
-                onSelfTest = { runLocalSelfTest() },
             )
             overlay?.show()
             overlay?.setStatus(status)
@@ -184,7 +207,7 @@ class OverlayService : Service() {
     private fun setStatus(next: SessionStatus, notifText: String? = null) {
         status = next
         overlay?.setStatus(next)
-        updateNotification(notifText ?: "状态：${next.label}")
+        updateNotification(if (next == SessionStatus.ERROR) notifText ?: "连接中断，请重试" else next.label)
     }
 
     private fun startSession(resultCode: Int, data: Intent, initialText: String?) {
@@ -192,15 +215,16 @@ class OverlayService : Service() {
             OverlayLog.w("会话已在运行，忽略重复开始请求")
             return
         }
-        startForegroundWithNotification("正在初始化录屏与 WebRTC...", projectionConsented = true)
+        startForegroundWithNotification("正在共享屏幕…", projectionConsented = true)
+        accountRejected = false
         val creds = AuthManager.load(this)
-        if (creds == null) {
-            OverlayLog.e("未找到调试凭证 auth.json（请先导入凭证）")
+        if (creds == null || creds.isExpired()) {
+            OverlayLog.e("账号缺失或已过期")
             setStatus(SessionStatus.ERROR, "缺少登录凭证")
             return
         }
         if (SkyAccessibilityService.instance == null) {
-            OverlayLog.e("无障碍服务未连接，请先开启「Skyphone 触控注入」")
+            OverlayLog.e("无障碍服务未连接，请先开启「Skyphone 操作助手」")
             setStatus(SessionStatus.ERROR, "无障碍服务未开启")
             return
         }
@@ -209,30 +233,25 @@ class OverlayService : Service() {
         val sdUrl = prefs.getString("sd_url", SkydiveApi.DEFAULT_SD_URL) ?: SkydiveApi.DEFAULT_SD_URL
         val proxyPref = prefs.getString("http_proxy", "")?.trim().orEmpty()
         val proxyUrl = proxyPref.ifEmpty { creds.proxy.orEmpty() }
-        val speedTier = prefs.getString("speed_tier", "default") ?: "default"
-        val model = SkydiveApi.resolveModel(speedTier)
 
-        setStatus(SessionStatus.CONNECTING, "正在连接 Skydive...")
-        OverlayLog.i(
-            "Starting session: plan=${creds.planType} expired=${creds.isExpired()} " +
-                "proxy=${if (proxyUrl.isBlank()) "none" else proxyUrl} sdUrl=$sdUrl speedTier=$speedTier model=$model",
-        )
+        setStatus(SessionStatus.CONNECTING)
+        val model = SkydiveApi.resolveModel(prefs.getString("speed_tier", "default"))
+        OverlayLog.i("Starting session model=$model")
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = runCatching { mpm.getMediaProjection(resultCode, data) }
             .onFailure { OverlayLog.e("getMediaProjection 失败", it) }
             .getOrNull()
         if (projection == null) {
-            setStatus(SessionStatus.ERROR, "MediaProjection 初始化失败")
+            setStatus(SessionStatus.ERROR, "屏幕共享失败，请重试")
             return
         }
         mediaProjection = projection
-        pendingProjectionGrant = resultCode to data
 
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 OverlayLog.w("MediaProjection.Callback.onStop() triggered by system/user")
-                handler.post { stopSession("projection_stopped") }
+                handler.post { if (projection === mediaProjection) stopSession("projection_stopped") }
             }
         }, handler)
 
@@ -241,7 +260,10 @@ class OverlayService : Service() {
             acquire(30 * 60 * 1000L)
         }
 
-        val rtc = SkydiveRtcClient(this) { event -> onRtcEvent(event) }
+        lateinit var rtc: SkydiveRtcClient
+        rtc = SkydiveRtcClient(this) { event ->
+            handler.post { if (rtcClient === rtc) onRtcEvent(event) }
+        }
         rtcClient = rtc
         val (helper, observer) = rtc.createCapturerObserver()
         val densityDpi = resources.displayMetrics.densityDpi
@@ -261,17 +283,19 @@ class OverlayService : Service() {
             onAfterAction = { cap.requestKeyFrameHint() },
             onStopCommand = {
                 OverlayLog.i("Received computer.stop from model")
-                setStatus(SessionStatus.CONNECTED, "模型已完成当前指令")
+                setStatus(SessionStatus.CONNECTED)
             },
         )
 
         sessionJob = scope.launch {
             runCatching {
-                rtc.connect(creds, sdUrl, proxyUrl, initialText, model = model)
+                rtc.connect(creds, sdUrl, proxyUrl, initialText, model)
             }.onFailure { e ->
-                OverlayLog.e("Skydive 建联失败: ${e.message}", e)
-                setStatus(SessionStatus.ERROR, "连接失败：${e.message?.take(60)}")
-                stopCaptureOnly()
+                if (rtcClient !== rtc || e is kotlinx.coroutines.CancellationException) return@onFailure
+                OverlayLog.e("Skydive 建联失败", e)
+                stopSession("connection_failed")
+                accountRejected = (e as? SkydiveHttpException)?.status == 401
+                setStatus(SessionStatus.ERROR, if (accountRejected) "请重新连接账号" else "连接中断，请重试")
             }
         }
     }
@@ -279,27 +303,37 @@ class OverlayService : Service() {
     private fun onRtcEvent(event: RtcEvent) {
         when (event) {
             is RtcEvent.ChannelOpen -> {
-                setStatus(SessionStatus.CONNECTED, "Skydive DataChannel 已连接")
+                setStatus(SessionStatus.CONNECTED)
             }
             is RtcEvent.SessionCreated -> {
-                setStatus(SessionStatus.CONNECTED, "会话已建立 ${rtcClient?.sessionId}")
+                setStatus(SessionStatus.CONNECTED)
                 capturer?.requestKeyFrameHint()
-                handler.postDelayed({ saveCaptureSnapshot("session_start") }, 600)
             }
             is RtcEvent.CommandBatch -> {
                 commandChannel.trySend(event.updates to event.receivedAtMs)
             }
-            is RtcEvent.StateChanged -> {}
-            is RtcEvent.InputAccepted -> OverlayLog.i("Event input.accepted")
-            is RtcEvent.Info -> OverlayLog.i("Event ${event.message}")
+            is RtcEvent.StateChanged -> if (event.state.endsWith(": FAILED")) {
+                stopSession("connection_failed")
+                setStatus(SessionStatus.ERROR)
+            }
+            is RtcEvent.InputAccepted -> {
+                if (status == SessionStatus.CONNECTED) awaitActions()
+            }
+            is RtcEvent.Info -> OverlayLog.i("Session update")
             is RtcEvent.ServerError -> {
-                OverlayLog.e("Skydive server error: code=${event.code} msg=${event.message}")
+                OverlayLog.e("Skydive server error")
                 if (event.code == "rate_limit_exceeded") {
                     stopSession("rate_limit_exceeded")
+                    setStatus(SessionStatus.ERROR, "额度不足，请稍后重试")
+                } else {
+                    overlay?.setExecutingHidden(false)
+                    if (status == SessionStatus.EXECUTING) setStatus(SessionStatus.CONNECTED)
+                    android.widget.Toast.makeText(this, "指令未完成，请重试", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
             is RtcEvent.ServerClosed -> {
                 stopSession("server_closed")
+                setStatus(SessionStatus.ERROR)
             }
         }
     }
@@ -310,8 +344,9 @@ class OverlayService : Service() {
         lastCommandAtMs = SystemClock.elapsedRealtime()
         hideRunnable?.let { handler.removeCallbacks(it) }
         overlay?.setExecutingHidden(true)
-        setStatus(SessionStatus.EXECUTING, "正在执行模型动作 (${updates.size})...")
+        setStatus(SessionStatus.EXECUTING)
         val (results, _) = ex.executeBatch(updates, receivedAtMs)
+        if (rtcClient !== rtc) return
         rtc.sendCommandResults(results)
         OverlayLog.i(
             "Acked ${results.size} results (batchAge=${SystemClock.elapsedRealtime() - receivedAtMs}ms, " +
@@ -320,43 +355,34 @@ class OverlayService : Service() {
         val runnable = Runnable {
             overlay?.setExecutingHidden(false)
             if (status == SessionStatus.EXECUTING) {
-                setStatus(SessionStatus.CONNECTED, "等待下一条指令")
+                setStatus(SessionStatus.CONNECTED)
             }
         }
         hideRunnable = runnable
         handler.postDelayed(runnable, 1800L)
     }
 
+    private fun awaitActions() {
+        hideRunnable?.let { handler.removeCallbacks(it) }
+        overlay?.setExecutingHidden(true)
+        setStatus(SessionStatus.EXECUTING)
+        hideRunnable = Runnable { overlay?.setExecutingHidden(false) }.also {
+            handler.postDelayed(it, 1800L)
+        }
+    }
+
     private fun sendUserInstruction(text: String) {
         val rtc = rtcClient
         if (rtc == null || !rtc.isChannelOpen) {
-            OverlayLog.w("会话未连接，先触发开始会话并携带任务: $text")
-            val grant = pendingProjectionGrant
-            if (grant != null && mediaProjection != null) {
-                scope.launch {
-                    val creds = AuthManager.load(this@OverlayService) ?: return@launch
-                    val prefs = getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
-                    val sdUrl = prefs.getString("sd_url", SkydiveApi.DEFAULT_SD_URL) ?: SkydiveApi.DEFAULT_SD_URL
-                    val proxy = prefs.getString("http_proxy", "")?.trim()?.ifEmpty { creds.proxy.orEmpty() }
-                    val model = SkydiveApi.resolveModel(prefs.getString("speed_tier", "default"))
-                    val client = SkydiveRtcClient(this@OverlayService) { ev -> onRtcEvent(ev) }
-                    rtcClient = client
-                    val (helper, obs) = client.createCapturerObserver()
-                    capturer?.initialize(helper, applicationContext, obs)
-                    client.connect(creds, sdUrl, proxy, text, model = model)
-                }
-            } else {
-                val i = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(MainActivity.EXTRA_AUTO_REQUEST_CAPTURE, true)
-                    putExtra(MainActivity.EXTRA_INITIAL_TEXT, text)
-                }
-                startActivity(i)
+            OverlayLog.w("会话未连接，先触发开始会话并携带任务")
+            if (status.active) {
+                stopSession("channel_closed")
+                setStatus(SessionStatus.ERROR)
             }
+            requestCapture(text)
             return
         }
-        overlay?.setExecutingHidden(true)
-        setStatus(SessionStatus.EXECUTING, "已发送任务，等待模型动作...")
+        awaitActions()
         rtc.sendTextInstruction(text, includeAndroidContext = true)
     }
 
@@ -368,7 +394,7 @@ class OverlayService : Service() {
         }
         val dir = File(getExternalFilesDir("captures"), "").apply { mkdirs() }
         val file = File(dir, "android_overlay_${tag}_${System.currentTimeMillis()}.png")
-        OverlayLog.i("Requesting capture snapshot tag=$tag -> ${file.absolutePath}")
+        OverlayLog.i("Requesting capture snapshot")
         cap.requestSnapshot(file)
     }
 
@@ -440,6 +466,9 @@ class OverlayService : Service() {
 
     fun stopSession(reason: String) {
         OverlayLog.i("Stopping session reason=$reason")
+        commandJob?.cancel()
+        commandJob = null
+        while (commandChannel.tryReceive().isSuccess) { /* Drop commands for the stopped session. */ }
         sessionJob?.cancel()
         sessionJob = null
         hideRunnable?.let { handler.removeCallbacks(it) }
@@ -447,10 +476,10 @@ class OverlayService : Service() {
         stopCaptureOnly()
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
-        pendingProjectionGrant = null
+        executor = null
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
-        setStatus(SessionStatus.DISCONNECTED, "已停止 ($reason)")
+        setStatus(SessionStatus.DISCONNECTED)
     }
 
     override fun onDestroy() {
@@ -458,7 +487,10 @@ class OverlayService : Service() {
         overlay?.hide()
         overlay = null
         scope.cancel()
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            accountRejected = false
+        }
         super.onDestroy()
     }
 
@@ -505,13 +537,16 @@ class OverlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Skyphone Overlay")
+            .setContentTitle("Skyphone")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.mark)
             .setOngoing(true)
             .setColor(Color.BLACK)
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "停止会话", stopIntent).build())
+            .setOnlyAlertOnce(true)
+            .apply {
+                if (status.active) addAction(Notification.Action.Builder(null, "停止会话", stopIntent).build())
+            }
             .build()
     }
 }

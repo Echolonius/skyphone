@@ -45,7 +45,7 @@ class CommandExecutor(
             val ntpAge = u.inputVideoCaptureNtpMs?.takeIf { it > 2_208_988_800_000L }?.let {
                 System.currentTimeMillis() - (it - 2_208_988_800_000L)
             }
-            val cmdType = u.command.optString("type")
+            val cmdType = u.command.optString("type").takeIf { it.matches(Regex("computer[.][a-z_]{1,32}")) } ?: "other"
             if (ok) {
                 actionsExecuted.incrementAndGet()
             }
@@ -208,7 +208,7 @@ class CommandExecutor(
                             val mode = service.typeText(key)
                             Outcome(mode != "no_input_target", detail = "char($mode)")
                         } else {
-                            Outcome(true, detail = "unmapped_key=$key")
+                            Outcome(true, detail = "unmapped_key")
                         }
                     }
                 }
@@ -248,7 +248,7 @@ class CommandExecutor(
                     "home" -> Outcome(service.globalHome(), detail = "gesture=HOME")
                     "recents" -> Outcome(service.globalRecents(), detail = "gesture=RECENTS")
                     "notifications" -> Outcome(service.globalNotifications(), detail = "gesture=NOTIFICATIONS")
-                    else -> Outcome(true, detail = "gesture_noop=$name")
+                    else -> Outcome(true, detail = "gesture_noop")
                 }
             }
 
@@ -261,7 +261,7 @@ class CommandExecutor(
                 } else {
                     false
                 }
-                Outcome(ok, if (ok) null else "app_not_found", "launch_app=$app")
+                Outcome(ok, if (ok) null else "app_not_found", "launch_app")
             }
 
             "computer.stop" -> Outcome(true, detail = "stop")

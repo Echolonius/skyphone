@@ -38,15 +38,16 @@ object OverlayLog {
 
     fun e(msg: String, t: Throwable? = null) {
         emit("E", msg)
-        Log.e(TAG, sanitize(msg), t)
+        Log.e(TAG, sanitize(msg) + (t?.let { " (${it.javaClass.simpleName})" } ?: ""))
     }
 
     private fun emit(level: String, msg: String) {
         val safe = sanitize(msg)
-        val line = "${fmt.format(Date())} $level $safe"
-        synchronized(lines) {
-            lines.addLast(line)
+        val line = synchronized(lines) {
+            val entry = "${fmt.format(Date())} $level $safe"
+            lines.addLast(entry)
             while (lines.size > MAX_LINES) lines.removeFirst()
+            entry
         }
         for (l in listeners) l(line)
     }

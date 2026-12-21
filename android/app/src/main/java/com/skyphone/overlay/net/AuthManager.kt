@@ -36,17 +36,31 @@ object AuthManager {
     fun hasCredentials(context: Context): Boolean =
         authFile(context).isFile || stagingFile(context)?.isFile == true
 
+    fun importAccount(context: Context, raw: String) {
+        val credentials = parse(raw)
+        require(!credentials.isExpired())
+        val file = android.util.AtomicFile(authFile(context))
+        val output = file.startWrite()
+        try {
+            output.write(raw.toByteArray())
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+    }
+
     fun load(context: Context): Credentials? {
         val internal = authFile(context)
         val staging = stagingFile(context)
         if (!internal.isFile && staging?.isFile == true) {
             runCatching {
+                require(staging.length() <= 262144)
                 val raw = staging.readText()
-                internal.writeText(raw)
-                staging.delete()
-                OverlayLog.i("已从外部中转目录导入凭证并删除中转文件")
+                importAccount(context, raw)
+                if (!staging.delete()) OverlayLog.w("请删除中转文件")
             }.onFailure {
-                OverlayLog.e("导入中转凭证失败: ${it.message}")
+                OverlayLog.e("导入中转凭证失败")
             }
         }
         if (!internal.isFile) return null
@@ -54,7 +68,7 @@ object AuthManager {
             .onSuccess { creds ->
                 OverlayLog.lastRedactedSecret = creds.accessToken
             }
-            .onFailure { OverlayLog.e("解析凭证失败: ${it.message}") }
+            .onFailure { OverlayLog.e("解析凭证失败") }
             .getOrNull()
     }
 
@@ -62,7 +76,7 @@ object AuthManager {
         val root = JSONObject(raw)
         val tokens = root.optJSONObject("tokens") ?: root
         val accessToken = tokens.optString("access_token").trim()
-        require(accessToken.isNotEmpty()) { "missing access_token" }
+        require(accessToken.isNotEmpty() && !tokens.isNull("access_token")) { "missing access_token" }
         val refreshToken = tokens.optString("refresh_token").trim().ifEmpty { null }
         val idToken = tokens.optString("id_token").trim()
         val accessClaims = parseJwt(accessToken)
