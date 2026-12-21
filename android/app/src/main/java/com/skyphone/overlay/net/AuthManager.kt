@@ -29,15 +29,21 @@ object AuthManager {
         return removed
     }
 
+    internal fun migratedProxy(hasCustomEndpoint: Boolean, currentProxy: String?, legacyProxy: String?): String? =
+        when {
+            !hasCustomEndpoint && currentProxy != null -> null
+            currentProxy != null -> currentProxy
+            else -> legacyProxy.orEmpty().takeIf(SkydiveApi::validProxy).orEmpty()
+        }
+
     fun migrateNetwork(context: Context) {
         val prefs = context.getSharedPreferences("skyphone_prefs", Context.MODE_PRIVATE)
-        if (!prefs.contains("sd_url") && prefs.contains("http_proxy")) return
-        val edit = prefs.edit().remove("sd_url")
-        if (!prefs.contains("http_proxy")) {
-            val legacy = load(context)?.proxy.orEmpty()
-            edit.putString("http_proxy", legacy.takeIf(SkydiveApi::validProxy).orEmpty())
-        }
-        edit.apply()
+        val migrated = migratedProxy(
+            hasCustomEndpoint = prefs.contains("sd_url"),
+            currentProxy = prefs.getString("http_proxy", null),
+            legacyProxy = load(context)?.proxy,
+        ) ?: return
+        prefs.edit().remove("sd_url").putString("http_proxy", migrated).apply()
     }
 
     fun load(context: Context): Credentials? {

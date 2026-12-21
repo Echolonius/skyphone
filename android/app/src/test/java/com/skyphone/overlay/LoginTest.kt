@@ -150,6 +150,15 @@ class LoginTest {
         assertEquals("HTTP 401", error.message)
     }
 
+    @Test fun networkMigrationKeepsExplicitProxyAndDropsCustomEndpoint() {
+        assertNull(AuthManager.migratedProxy(false, "", "http://127.0.0.1:7890"))
+        assertNull(AuthManager.migratedProxy(false, "127.0.0.1:7890", null))
+        assertEquals("", AuthManager.migratedProxy(true, "", "http://127.0.0.1:7890"))
+        assertEquals("http://127.0.0.1:7890", AuthManager.migratedProxy(true, null, "http://127.0.0.1:7890"))
+        assertEquals("", AuthManager.migratedProxy(false, null, "https://invalid-proxy"))
+        assertEquals("", AuthManager.migratedProxy(false, null, null))
+    }
+
     @Test fun logoutClearsBothLegacySessionsOnly() {
         val dir = Files.createTempDirectory("login").toFile()
         try {
