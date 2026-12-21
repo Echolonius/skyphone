@@ -80,8 +80,9 @@ class ProjectionCapturer(
             height = h
             targetFps = fps.coerceIn(1, 30)
             if (capturing && virtualDisplay != null && surface != null) {
-                OverlayLog.i("Capture format updated to ${w}x${h}@${targetFps}fps; recreating VirtualDisplay")
-                releaseDisplay()
+                OverlayLog.i("Capture already active; resizing existing VirtualDisplay to ${w}x${h}")
+                changeCaptureFormat(w, h, fps)
+                return@post
             }
             helper.setTextureSize(w, h)
             helper.startListening(sink)
@@ -115,12 +116,27 @@ class ProjectionCapturer(
                 return@post
             }
             if (!capturing) return@post
-            OverlayLog.i("changeCaptureFormat ${width}x${height} -> ${w}x${h}")
-            releaseDisplay()
+            OverlayLog.i("changeCaptureFormat ${width}x${height} -> ${w}x${h} (VirtualDisplay.resize)")
             width = w
             height = h
-            helper.setTextureSize(w, h)
-            createDisplay(helper, w, h)
+            val vd = virtualDisplay
+            if (vd != null) {
+                val oldSurface = surface
+                val newSurface = Surface(helper.surfaceTexture)
+                helper.setTextureSize(w, h)
+                runCatching {
+                    vd.resize(w, h, densityDpi)
+                    vd.setSurface(newSurface)
+                    surface = newSurface
+                }.onFailure {
+                    OverlayLog.e("VirtualDisplay resize failed", it)
+                    newSurface.release()
+                }
+                runCatching { oldSurface?.release() }
+            } else {
+                helper.setTextureSize(w, h)
+                createDisplay(helper, w, h)
+            }
         }
     }
 
@@ -178,19 +194,20 @@ class ProjectionCapturer(
             fpsWindowCount = 0
         }
 
-        try {
-            val snap = pendingSnapshot
-            if (snap != null) {
-                pendingSnapshot = null
-                saveFramePng(frame, snap)
-            }
+        val snap = pendingSnapshot
+        if (snap != null) {
+            pendingSnapshot = null
+            saveFramePng(frame, snap)
+        }
 
-            val minIntervalNs = (1_000_000_000L / targetFps) - 4_000_000L
-            if (System.nanoTime() - lastDeliveredNs < minIntervalNs) {
-                return
-            }
-            lastDeliveredNs = System.nanoTime()
-            framesDelivered.incrementAndGet()
+        val minIntervalNs = (1_000_000_000L / targetFps) - 4_000_000L
+        if (System.nanoTime() - lastDeliveredNs < minIntervalNs) {
+            return
+        }
+        lastDeliveredNs = System.nanoTime()
+        framesDelivered.incrementAndGet()
+        frame.retain()
+        try {
             observer?.onFrameCaptured(frame)
         } finally {
             frame.release()

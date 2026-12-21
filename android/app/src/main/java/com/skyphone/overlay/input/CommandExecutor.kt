@@ -42,7 +42,7 @@ class CommandExecutor(
             val (ok, code, detail) = executeOne(u.command)
             val injectMs = SystemClock.elapsedRealtime() - t0
             val totalMs = SystemClock.elapsedRealtime() - receivedAtMs
-            val ntpAge = u.inputVideoCaptureNtpMs?.let { System.currentTimeMillis() - it }
+            val ntpAge = u.inputVideoCaptureNtpMs?.let { System.currentTimeMillis() - (it - 2_208_988_800_000L) }
             val cmdType = u.command.optString("type")
             if (ok) {
                 actionsExecuted.incrementAndGet()
@@ -51,8 +51,8 @@ class CommandExecutor(
                 .put("command_id", u.commandId)
                 .put("status", if (ok) "succeeded" else "failed")
                 .put("timestamp", nowWallMs)
-            if (!ok && code != null) {
-                result.put("code", code)
+            if (!ok) {
+                result.put("code", code?.takeIf { it.isNotBlank() } ?: "execution_failed")
             }
             results.add(result)
             OverlayLog.i(
@@ -118,7 +118,7 @@ class CommandExecutor(
                 }
             }
 
-            "computer.drag" -> {
+            "computer.drag", "computer.hold" -> {
                 updateCursorIfPresent(cmd, geo)
                 val px = geo.toPhysicalX(cursorVx.toFloat())
                 val py = geo.toPhysicalY(cursorVy.toFloat())
@@ -193,14 +193,14 @@ class CommandExecutor(
                     "home" -> Outcome(service.globalHome(), detail = "key=HOME")
                     "recents", "overview", "appswitch" -> Outcome(service.globalRecents(), detail = "key=RECENTS")
                     "notifications" -> Outcome(service.globalNotifications(), detail = "key=NOTIFICATIONS")
-                    "enter", "return" -> Outcome(service.pressEnter(), detail = "key=ENTER")
-                    "backspace", "delete", "del" -> Outcome(service.backspace(), detail = "key=DEL")
-                    "space", "spacebar" -> Outcome(service.typeText(" ") != "no_input_target", detail = "key=SPACE")
-                    "tab" -> Outcome(service.pressKeyCode(KeyEvent.KEYCODE_TAB), detail = "key=TAB")
-                    "up", "arrowup" -> Outcome(service.pressKeyCode(KeyEvent.KEYCODE_DPAD_UP), detail = "key=UP")
-                    "down", "arrowdown" -> Outcome(service.pressKeyCode(KeyEvent.KEYCODE_DPAD_DOWN), detail = "key=DOWN")
-                    "left", "arrowleft" -> Outcome(service.pressKeyCode(KeyEvent.KEYCODE_DPAD_LEFT), detail = "key=LEFT")
-                    "right", "arrowright" -> Outcome(service.pressKeyCode(KeyEvent.KEYCODE_DPAD_RIGHT), detail = "key=RIGHT")
+                    "enter", "return" -> Outcome(true, detail = "key=ENTER handled=${service.pressEnter()}")
+                    "backspace", "delete", "del" -> Outcome(true, detail = "key=DEL handled=${service.backspace()}")
+                    "space", "spacebar" -> Outcome(true, detail = "key=SPACE via=${service.typeText(" ")}")
+                    "tab" -> Outcome(true, detail = "key=TAB handled=${service.pressKeyCode(KeyEvent.KEYCODE_TAB)}")
+                    "up", "arrowup" -> Outcome(true, detail = "key=UP handled=${service.pressKeyCode(KeyEvent.KEYCODE_DPAD_UP)}")
+                    "down", "arrowdown" -> Outcome(true, detail = "key=DOWN handled=${service.pressKeyCode(KeyEvent.KEYCODE_DPAD_DOWN)}")
+                    "left", "arrowleft" -> Outcome(true, detail = "key=LEFT handled=${service.pressKeyCode(KeyEvent.KEYCODE_DPAD_LEFT)}")
+                    "right", "arrowright" -> Outcome(true, detail = "key=RIGHT handled=${service.pressKeyCode(KeyEvent.KEYCODE_DPAD_RIGHT)}")
                     else -> {
                         if (key.length == 1) {
                             val mode = service.typeText(key)

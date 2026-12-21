@@ -104,6 +104,13 @@ class MainActivity : Activity() {
     private fun handleIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_AUTO_REQUEST_CAPTURE, false) == true) {
             intent.removeExtra(EXTRA_AUTO_REQUEST_CAPTURE)
+            if (OverlayService.status == SessionStatus.CONNECTING ||
+                OverlayService.status == SessionStatus.CONNECTED ||
+                OverlayService.status == SessionStatus.EXECUTING
+            ) {
+                OverlayLog.i("会话已在运行，跳过重复录屏授权请求")
+                return
+            }
             pendingInitialText = intent.getStringExtra(EXTRA_INITIAL_TEXT) ?: taskEdit.text.toString()
             requestScreenCapture()
         }

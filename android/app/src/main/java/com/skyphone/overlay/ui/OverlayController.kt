@@ -28,7 +28,7 @@ import kotlin.math.min
 enum class OverlayMode(val label: String) {
     AUTO_HIDE("自动隐藏"),
     MINI_BALL("小悬浮球"),
-    SECURE_BALL("FLAG_SECURE"),
+    SECURE_BALL("SECURE"),
     PASS_THROUGH("穿透不拦截"),
 }
 
@@ -390,7 +390,10 @@ class OverlayController(
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(4), 0, dp(6))
         }
-        toolRow.addView(smallButton("保存采屏帧") { onSnapshot() }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
+        toolRow.addView(smallButton("保存采屏帧") {
+            collapse()
+            root.postDelayed({ onSnapshot() }, 350L)
+        }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
         toolRow.addView(smallButton("自检手势") { onSelfTest() }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
         toolRow.addView(smallButton("权限引导") { onOpenPermissions() }, LinearLayout.LayoutParams(0, dp(34), 1f))
         panelView.addView(toolRow)

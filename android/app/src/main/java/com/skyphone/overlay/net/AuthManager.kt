@@ -20,9 +20,15 @@ data class Credentials(
 
 object AuthManager {
     private const val AUTH_FILE = "auth.json"
+    private const val DEBUG_AUTH_FILE = "debug_auth.json"
     private const val STAGING_FILE = "auth_import.json"
 
-    fun authFile(context: Context): File = File(context.filesDir, AUTH_FILE)
+    fun authFile(context: Context): File {
+        val primary = File(context.filesDir, AUTH_FILE)
+        if (primary.isFile) return primary
+        val debug = File(context.filesDir, DEBUG_AUTH_FILE)
+        return if (debug.isFile) debug else primary
+    }
 
     fun stagingFile(context: Context): File? =
         context.getExternalFilesDir(null)?.let { File(it, STAGING_FILE) }
