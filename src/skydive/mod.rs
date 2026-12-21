@@ -2193,7 +2193,7 @@ async fn run_session_supervisor(
                             if let Some(port) = stream.guard.port() {
                                 if let Ok(fwds) = opts.adb.output(&["-s", &opts.serial, "forward", "--list"]).await {
                                     let needle = format!("tcp:{port}");
-                                    let present = fwds.lines().any(|l| l.split_whitespace().any(|c| c == needle));
+                                    let present = crate::doctor::forward_list_has_port(&fwds, &opts.serial, port);
                                     if !present {
                                         println!("adb forward {needle} lost; reconnecting scrcpy...");
                                         if let Ok(sc) = reopen_scrcpy_preserving_session(opts, stream, cfg, auto_display, &executor, geometry, shared_video, codec_policy).await {

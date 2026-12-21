@@ -26,6 +26,8 @@ use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
 
+static REAL_DEVICE_LOCK: Mutex<()> = Mutex::const_new(());
+
 #[tokio::test]
 #[ignore = "requires SKYPHONE_TEST_SERIAL and a connected test device"]
 async fn real_device_scrcpy_reconnects_after_forward_removal() {
@@ -37,6 +39,7 @@ async fn real_device_scrcpy_reconnects_after_forward_removal() {
         eprintln!("SKYPHONE_TEST_SERIAL not set; skipping");
         return;
     };
+    let _device_guard = REAL_DEVICE_LOCK.lock().await;
     let adb = Adb::discover(None).expect("adb discovery");
     let tmp = tempfile::tempdir().unwrap();
     let auth_file = tmp.path().join("auth.json");
@@ -87,14 +90,19 @@ async fn real_device_scrcpy_reconnects_after_forward_removal() {
         {
             for line in list.lines() {
                 let mut cols = line.split_whitespace();
-                let _s = cols.next();
-                if let Some(local) = cols.next() {
-                    if local.starts_with("tcp:") {
-                        println!("[test] removing {local} to simulate stream drop");
-                        let _ = adb_killer
-                            .output(&["-s", &serial_killer, "forward", "--remove", local])
-                            .await;
-                    }
+                let Some(dev_serial) = cols.next() else {
+                    continue;
+                };
+                let Some(local) = cols.next() else { continue };
+                let Some(remote) = cols.next() else { continue };
+                if dev_serial == serial_killer
+                    && local.starts_with("tcp:")
+                    && remote.starts_with("localabstract:scrcpy_")
+                {
+                    println!("[test] removing {local} on {dev_serial} to simulate stream drop");
+                    let _ = adb_killer
+                        .output(&["-s", &serial_killer, "forward", "--remove", local])
+                        .await;
                 }
             }
         }
@@ -127,9 +135,17 @@ async fn real_device_scrcpy_reconnects_after_forward_removal() {
         .output(&["-s", &serial, "forward", "--list"])
         .await
         .unwrap();
+    let own_forwards: Vec<&str> = forwards_after
+        .lines()
+        .filter(|l| {
+            let mut cols = l.split_whitespace();
+            cols.next() == Some(serial.as_str())
+                && cols.any(|c| c.starts_with("localabstract:scrcpy_"))
+        })
+        .collect();
     assert!(
-        forwards_after.trim().is_empty(),
-        "leftover forwards: {forwards_after}"
+        own_forwards.is_empty(),
+        "leftover forwards for {serial}: {own_forwards:?}"
     );
     let procs = adb
         .shell(
@@ -224,6 +240,7 @@ async fn real_device_uiautomator_dumps_launcher_and_enriches_instruction() {
         eprintln!("SKYPHONE_TEST_SERIAL not set; skipping");
         return;
     };
+    let _device_guard = REAL_DEVICE_LOCK.lock().await;
     let adb = Adb::discover(None).expect("adb discovery");
     let els = skyphone::uiautomator::dump_elements(&adb, &serial, 1440, 3168)
         .await
