@@ -2,7 +2,7 @@
 
 > 分支：`feat/android-overlay`（研究原型，Draft PR #6，暂不请求合并）
 > 原型代码：`android/`（纯 Kotlin + `org.webrtc` + `MediaProjection` + `AccessibilityService`）
-> 测试机型：OPPO PHY110（`cd198c0`，ColorOS / Android 16，API 36，物理分辨率 1440×3168，density 640）
+> 测试机型：OPPO PHY110（`<device-serial>`，ColorOS / Android 16，API 36，物理分辨率 1440×3168，density 640）
 
 ## 1. 结论摘要
 
@@ -30,7 +30,7 @@
 - **单步动作延迟**：
   - 画面采集到模型动作回传本机（`frameNtpAge`，已修正 NTP 1900 → Unix 1970 纪元差）：常规约 **482–806ms**。
   - 本机执行与回执：单次点按 `dispatchGesture` 完成约 **63–85ms**，滑动（180ms 行程）约 **185–191ms**，600ms 长按约 **616ms**，整批动作从收到到发出 `computer.command.results` 回执约 **80–216ms**。
-  - **Default (`sd-fast`) vs Fastest (`sd-ultrafast`)**：相同网络与首屏任务下，`sd-fast` 首动作到达通常在指令发送后约 **0.8–2.0s**（复杂页面更长）；`sd-ultrafast` 实测握手 HTTP 201 耗时 **434ms**（返回 `session.id=rtc_u94_179329ac795e44c48e3cfd89fc545055`），从发出 `input.text.append`（`02:34:52.537`）到收到首个 `computer.move`（`02:34:52.826`）仅 **289ms**，到首个点按手势完成（`02:34:52.900`）仅 **363ms**，决策首步延迟降低约 **2–3 倍**（注意额度消耗最高可达 10×）。
+  - **Default (`sd-fast`) vs Fastest (`sd-ultrafast`)**：相同网络与首屏任务下，`sd-fast` 首动作到达通常在指令发送后约 **0.8–2.0s**（复杂页面更长）；`sd-ultrafast` 实测握手 HTTP 201 耗时 **434ms**，从发出 `input.text.append` 到收到首个 `computer.move` 仅 **289ms**，到首个点按手势完成仅 **363ms**，决策首步延迟降低约 **2–3 倍**（注意额度消耗最高可达 10×）。
 - **端到端任务**：从悬浮面板/首页发起 `Open Settings` 与 `OpenCamera`，模型均正确识别桌面图标并真实打开手机「设置」与「相机」，全程 `overlayIgnored=0`（隐藏模式下）且无 `FATAL` 崩溃。
 
 ## 2. 协议对齐（以仓库 `src/` 为实现真源）
@@ -76,8 +76,8 @@
 
 | 模式 | MediaProjection 画面表现 | 结论与建议 |
 | --- | --- | --- |
-| 展开控制面板 | 完整入画，遮挡中部约 40% 屏幕（`android_overlay_session_start_1797875977810.png`） | 实测模型曾尝试点击面板区域，被 `overlayBoundsProvider` 区域过滤拦截（日志 `overlayIgnored=1`）。现已在会话启动时自动收起面板。 |
-| 默认/小悬浮球（30dp） | 悬浮球入画（`android_overlay_session_start_1797876241610.png`） | 30dp 小球仅占屏幕边缘极小区域，配合 `FLAG_NOT_FOCUSABLE` 与落点过滤，空闲时可保留供用户随时唤出/停止。 |
+| 展开控制面板 | 完整入画，遮挡中部约 40% 屏幕（脱敏归档 `android_overlay_session_start_panel.png`） | 实测模型曾尝试点击面板区域，被 `overlayBoundsProvider` 区域过滤拦截（日志 `overlayIgnored=1`）。现已在会话启动时自动收起面板。 |
+| 默认/小悬浮球（30dp） | 悬浮球入画（脱敏归档 `android_overlay_session_start_ball.png`） | 30dp 小球仅占屏幕边缘极小区域，配合 `FLAG_NOT_FOCUSABLE` 与落点过滤，空闲时可保留供用户随时唤出/停止。 |
 | `FLAG_SECURE` 悬浮球 | 隐藏球体图案，但在 ColorOS Android 16 的采屏画面中留下一块**纯黑小方块**（`android_overlay_capture_secureball.png`）；且开启后系统会拦截 shell 注入点击并对 `uiautomator` 隐藏该窗口 | 不推荐作为常规防入画手段：黑块仍遮挡下层 UI，且影响自动化调试。 |
 | **执行时自动隐藏（`AUTO_HIDE`，默认）** | 发送任务或收到 `computer.commands` 时立即 `collapse()` + `View.GONE` + `FLAG_NOT_TOUCHABLE`，MediaProjection 画面**完全无悬浮窗痕迹**（`android_overlay_capture_autohide_executing.png`） | **最佳方案**：动作执行期间画面干净，空闲 1.8s 后恢复 30dp 小悬浮球；紧急停止仍可通过通知栏「停止会话」按钮随时触发。 |
 
@@ -93,7 +93,7 @@
 - **中文输入与 `ENTER` 无障碍回退**：
   - 优先调用 Android 13+ `AccessibilityService.inputMethod.currentInputConnection.commitText(text, 1, null)`（注意该 API 返回 `void`，不同于普通 `InputConnection` 的 `boolean`）。
   - 当输入法连接未建立（`currentInputConnection == null`）时，自动回退到聚焦 `EditText` 的 `AccessibilityNodeInfo.ACTION_SET_TEXT`，实测成功注入 `你好，Skyphone`（截图 `android_overlay_06_chinese_input.png`），无需修改系统剪贴板。
-  - **02:57:19 日志根因与修复**：OPPO 实测 `02:57:19.914 computer.text action_set_text -> ok` 后，`02:57:19.926 computer.press key=ENTER handled=false -> ok` 并未提交。原因是软键盘 IME 未向无障碍服务暴露 `currentInputConnection`，旧 `pressEnter()` 直接返回 `false`，而 `CommandExecutor` 对该分支硬编码 `Outcome(true)` 导致误报成功。修复后按序单次尝试：① `InputConnection.performEditorAction`（尊重 `IME_FLAG_NO_ENTER_ACTION`）或 `sendKeyEvent(KEYCODE_ENTER)`；② 无 IME 连接时，对当前输入聚焦（或 3 秒内刚成功 `ACTION_SET_TEXT` 的同一窗口匹配节点）可编辑节点执行 API 30+ `AccessibilityAction.ACTION_IME_ENTER`，多行非密码框可回退换行。任一机制成功即返回，不盲点坐标、不重复提交；均不支持时如实回执 `failed`（`enter_not_handled` / `no_input_target`），让模型改为点按屏幕提交按钮。`DEL` 回退同样跳过密码框，避免用掩码字符覆写密码。
+  - **文字输入后 ENTER 未提交根因与修复**：实测中 `computer.text` 经 `action_set_text -> ok` 注入成功后，紧随的 `computer.press key=ENTER` 却记录为 `handled=false -> ok`，并未真正提交。原因是软键盘 IME 未向无障碍服务暴露 `currentInputConnection`，旧 `pressEnter()` 直接返回 `false`，而 `CommandExecutor` 对该分支硬编码 `Outcome(true)` 导致误报成功。修复后按序单次尝试：① `InputConnection.performEditorAction`（尊重 `IME_FLAG_NO_ENTER_ACTION`）或 `sendKeyEvent(KEYCODE_ENTER)`；② 无 IME 连接时，对当前输入聚焦（或 3 秒内刚成功 `ACTION_SET_TEXT` 的同一窗口匹配节点）可编辑节点执行 API 30+ `AccessibilityAction.ACTION_IME_ENTER`，多行非密码框可回退换行。任一机制成功即返回，不盲点坐标、不重复提交；均不支持时如实回执 `failed`（`enter_not_handled` / `no_input_target`），让模型改为点按屏幕提交按钮。`DEL` 回退同样跳过密码框，避免用掩码字符覆写密码。
 - **无障碍服务重连**：调试中发现 `adb shell uiautomator dump` 及 USB 重插、`am force-stop` 会使服务短暂解绑（`unbound` → `connected`）。已在 `CommandExecutor` 执行前加入最长 **1.5s** 的重连等待；超时仍连接失败则如实回执 `status="failed", code="accessibility_not_connected"`，不静默成功。
 - **Android 13+ 侧载「受限制的设置」手动开启步骤**：
   1. 系统「设置 → 应用 → 应用管理 → Skyphone Overlay」；
@@ -121,7 +121,7 @@
 4. **重复授权防抖**：`MainActivity` 增加 `captureRequestInFlight` 互斥锁，并在会话活跃时跳过重复录屏弹窗请求。
 5. **悬浮窗频繁 layout**：合并窗口状态更新并通过 `safeUpdateLayout()` 统一约束边界，避免无意义的重复 `updateViewLayout` 导致 `VRI handleResized abandoned`。
 6. **静屏低帧率与 `frameNtpAge` 排查（可证结论，未加全局拦截）**：
-   - 02:57 体验日志中 `02:57:16.700 fps=2 rtt=162ms`，随后 `02:57:17.664` 点按 `frameNtpAge=2047ms`（注入 75ms），之后恢复 13fps。对照此前多份独立会话日志（`02:26:20 fps=0.0 kbps=50 rtt=115ms`、`02:35:40 fps=0.0 kbps=271 rtt=164ms`、`02:34:56 fps=1.0 kbps=353 rtt=170ms`），低 `fps` 均出现在画面静止等待阶段，码率同步下降而 RTT 保持在正常区间（111–170ms），画面变化后即回升至 12–15fps，符合 SurfaceFlinger 静屏不产新帧 + WebRTC 无新帧可编的行为，而非网络阻塞。
+   - 体验日志中曾出现静屏统计 `fps=2 rtt=162ms`，随后点按 `frameNtpAge=2047ms`（注入 75ms），之后恢复 13fps。对照多份独立会话日志（静屏样本 `fps=0.0 kbps=50 rtt=115ms`、`fps=0.0 kbps=271 rtt=164ms`、`fps=1.0 kbps=353 rtt=170ms`），低 `fps` 均出现在画面静止等待阶段，码率同步下降而 RTT 保持在正常区间（111–170ms），画面变化后即回升至 12–15fps，符合 SurfaceFlinger 静屏不产新帧 + WebRTC 无新帧可编的行为，而非网络阻塞。
    - 反编译核对 `stream-webrtc-android:1.3.10` 的 `SurfaceTextureHelper.forceFrame()`：其实现仅置 `hasPendingTexture=true` 并调用 `updateTexImage()` 重读已有纹理，沿用 `surfaceTexture.getTimestamp()`，既不请求 SurfaceFlinger 重新合成，也不请求编码器 IDR。旧代码每批命令（含 `label`/`clear`）后无条件调用它，既会把重复纹理计入本地 `Capture FPS`，还可能刷新本地节流时间戳而丢掉紧随其后的真实新帧。
    - 修复：`ProjectionCapturer` 按单调 `frame.timestampNs` 过滤重复纹理重读（不计入采集帧数、不占用投递节流窗口，旋转/重启时重置），统计中新增 `dup` 与 `frameAge`；仅在有实体动作成功的批次后才触发帧提示；RTC 统计同时输出 5 秒窗口 `avgFps` 与瞬时值 `fps`。未根据单例增加全局 `frameNtpAge` 点击拦截或限流。
 7. **发热与功耗（重要产品权衡）**：真机连续采屏 + 硬编 + WebRTC 上行 + 120Hz 亮屏数分钟后，ColorOS 触发 `tempLevel=5` 温控并自动限制屏幕亮度（`OplusDisplayManagerServiceEnhance`）。生产化建议：
@@ -166,7 +166,7 @@
    - **Rust 层**（复用 `src/skydive/handshake.rs`、`src/skydive/events.rs`、`src/geometry.rs`、`src/reconnect.rs`）通过 UniFFI / JNI 统一负责：握手构造、OAuth 刷新、DataChannel 事件解析与命令状态机、NTP/几何换算、断线重连与自适应码率策略，避免双端协议漂移。
    - **媒体传输层继续交给 `org.webrtc`**，不建议在 Android 上强行用 `webrtc-rs` 替换原生硬编与音频采集模块。
 
-## 7. 真机实测证据索引（`/tmp/skydive-mumu/android_overlay_*`）
+## 7. 真机实测证据索引（脱敏归档文件名，未入库）
 
 所有截图与日志均已脱敏，不含任何 token 或 cookie：
 
@@ -175,8 +175,8 @@
 - Android 16 录屏授权弹窗：`android_overlay_08_mp_consent.png`
 - 中文输入注入：`android_overlay_06_chinese_input.png`
 - 悬浮窗入画对比（MediaProjection 原始 480×1056 帧）：
-  - 面板入画：`android_overlay_session_start_1797875977810.png`
-  - 悬浮球入画：`android_overlay_session_start_1797876241610.png`
+  - 面板入画：`android_overlay_session_start_panel.png`
+  - 悬浮球入画：`android_overlay_session_start_ball.png`
   - `FLAG_SECURE` 黑块：`android_overlay_capture_secureball.png`
   - 执行时自动隐藏（无入画）：`android_overlay_capture_autohide_executing.png`
 - `FLAG_SECURE` 测试页全黑帧：`android_overlay_capture_securepage_black.png`（4.5KB，meanLuma=16.3）
