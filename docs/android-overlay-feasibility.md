@@ -67,7 +67,7 @@
    - 状态栏持续显示绿色录屏胶囊指示；锁屏密码页（`FLAG_SECURE`）与熄屏状态下无法获取正常画面（实测锁屏时 `screencap` 同样全黑）。纯 App 无 `shell` 权限，不能像 scrcpy 那样通过 `SurfaceControl.setDisplayPower` 在熄屏时唤醒背光。
 5. **`FLAG_SECURE` 与国产 ROM 隐私遮蔽**：
    - 打开原型内置 `SecureTestActivity`（设置 `WindowManager.LayoutParams.FLAG_SECURE`）时，物理屏幕正常显示文字，但 MediaProjection 输出纯黑帧：PNG 仅 **4,522 字节**，平均亮度 `meanLuma=16.3`（即 YUV 黑电平 Y=16；证据 `android_overlay_capture_securepage_black.png`）。
-   - **ColorOS 特有隐私屏蔽**：实测进入系统「相册」时，ColorOS 弹出「应用内容已屏蔽——“相册”内容对方不可见」横幅，MediaProjection 画面同步变黑（截图 `android_overlay_18_task_typed.png`），需用户手动点击「解除屏蔽」。此类厂商隐私管控在纯安卓端无法通过代码绕过。
+   - **ColorOS 特有隐私屏蔽**：实测进入系统「相册」时，ColorOS 弹出「应用内容已屏蔽——“相册”内容对方不可见」横幅（附「解除屏蔽」按钮），MediaProjection 画面同步变黑（采屏帧 `meanLuma=16.3`），需用户手动点击「解除屏蔽」；涉及个人相册的截图已脱敏删除，仅保留文字与采屏亮度日志。此类厂商隐私管控在纯安卓端无法通过代码绕过。
 
 ### 3.2 悬浮窗是否会入画（四种模式实测对比）
 
@@ -169,7 +169,6 @@
   - `FLAG_SECURE` 黑块：`android_overlay_capture_secureball.png`
   - 执行时自动隐藏（无入画）：`android_overlay_capture_autohide_executing.png`
 - `FLAG_SECURE` 测试页全黑帧：`android_overlay_capture_securepage_black.png`（4.5KB，meanLuma=16.3）
-- ColorOS 相册隐私屏蔽：`android_overlay_18_task_typed.png`
 - Skydive 任务完成截图：
   - `sd-fast` 打开设置：`android_overlay_21_after_task_sdfast.png`
   - `sd-ultrafast` 打开相机：`android_overlay_22_after_task_ultrafast.png`
