@@ -134,6 +134,13 @@ pub async fn create_peer_and_offer_with_codec(codec: VideoCodec) -> Result<(RtcP
         std::net::IpAddr::V6(v6) => !v6.is_unicast_link_local(),
         std::net::IpAddr::V4(_) => true,
     }));
+    // Default webrtc-rs timeouts wait 5s disconnected + 25s failed (30s) before reporting
+    // unreachable UDP candidates (common behind HTTP-only proxies / strict firewalls).
+    settings.set_ice_timeouts(
+        Some(std::time::Duration::from_secs(5)),
+        Some(std::time::Duration::from_secs(7)),
+        Some(std::time::Duration::from_secs(2)),
+    );
 
     let api = APIBuilder::new()
         .with_media_engine(media_engine)

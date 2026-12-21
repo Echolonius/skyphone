@@ -1375,6 +1375,8 @@ async fn run_session_supervisor(
 
         let (peer, offer_sdp) = create_peer_and_offer_with_codec(cfg.video_codec).await?;
         let stop_notify = Arc::new(Notify::new());
+        let peer_dropped = Arc::new(AtomicBool::new(false));
+        let ice_failed = Arc::new(AtomicBool::new(false));
         let (dc_msg_tx, mut dc_msg_rx) = mpsc::unbounded_channel::<String>();
 
         peer.data_channel.on_open(Box::new(move || {
@@ -1397,14 +1399,22 @@ async fn run_session_supervisor(
         }));
         peer.pc.on_peer_connection_state_change(Box::new({
             let stop_notify = Arc::clone(&stop_notify);
+            let peer_dropped = Arc::clone(&peer_dropped);
+            let ice_failed = Arc::clone(&ice_failed);
             move |state| {
                 let stop_notify = Arc::clone(&stop_notify);
+                let peer_dropped = Arc::clone(&peer_dropped);
+                let ice_failed = Arc::clone(&ice_failed);
                 Box::pin(async move {
                     tracing::info!("WebRTC peer connection state: {state}");
                     if matches!(
                         state,
                         RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
                     ) {
+                        if state == RTCPeerConnectionState::Failed {
+                            ice_failed.store(true, Ordering::SeqCst);
+                        }
+                        peer_dropped.store(true, Ordering::SeqCst);
                         stop_notify.notify_waiters();
                     }
                 })
@@ -1434,7 +1444,7 @@ async fn run_session_supervisor(
         {
             Ok(hs) => hs,
             Err(e) => {
-                let _ = peer.pc.close().await;
+                close_peer_bounded(&peer.pc).await;
                 // Never keep a phone microphone open for a view-only session.
                 if cfg.video_codec == VideoCodec::H264 && !cfg.audio_enabled() {
                     if let (Some(obs), Some(stop)) = (&opts.observer, &mut stop_rx) {
@@ -1486,7 +1496,7 @@ async fn run_session_supervisor(
             .apply_answer_with_codec(&hs.transport.sdp, cfg.video_codec)
             .await
         {
-            let _ = peer.pc.close().await;
+            close_peer_bounded(&peer.pc).await;
             if codec_policy.should_retry_as_h264(cfg.video_codec, &hs.transport.sdp) {
                 tracing::warn!(
                     "remote SDP answer did not negotiate H.265 ({e}); recovering with H.264"
@@ -1611,7 +1621,7 @@ async fn run_session_supervisor(
                                 && instruction_rx.is_none()
                                 && voice_rx.is_none()
                             {
-                                let _ = peer.pc.close().await;
+                                close_peer_bounded(&peer.pc).await;
                                 video_task.abort();
                                 return Err(e);
                             }
@@ -1642,7 +1652,7 @@ async fn run_session_supervisor(
                             && instruction_rx.is_none()
                             && voice_rx.is_none()
                         {
-                            let _ = peer.pc.close().await;
+                            close_peer_bounded(&peer.pc).await;
                             video_task.abort();
                             return Err(err);
                         }
@@ -1763,6 +1773,8 @@ async fn run_session_supervisor(
         let mut exit_all = false;
         let mut reconnect_session = false;
         let mut codec_rebuild = false;
+        let mut session_established = false;
+        let mut initial_ice_failure = false;
 
         'bridge: loop {
             tokio::select! {
@@ -1877,8 +1889,23 @@ async fn run_session_supervisor(
                         }
                     }
                 }
-                _ = stop_notify.notified() => {
-                    tracing::warn!("WebRTC peer connection dropped");
+                _ = async {
+                    loop {
+                        let notified = stop_notify.notified();
+                        if peer_dropped.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        notified.await;
+                    }
+                } => {
+                    if ice_failed.load(Ordering::SeqCst) {
+                        initial_ice_failure = !session_established;
+                        let msg = ice_failure_message();
+                        tracing::warn!("{msg}");
+                        eprintln!("Error: {msg}");
+                    } else {
+                        tracing::warn!("WebRTC peer connection dropped");
+                    }
                     reconnect_session = true;
                     break 'bridge;
                 }
@@ -1890,6 +1917,7 @@ async fn run_session_supervisor(
                     let event = ServerEvent::parse(&raw)?;
                     match event {
                         ServerEvent::SessionCreated(v) => {
+                            session_established = true;
                             reconnect.on_connected();
                             set_phase(SessionPhase::Streaming, &mut current_phase);
                             tracing::info!("event session.created: {}", summarize_session(&v));
@@ -2309,7 +2337,7 @@ async fn run_session_supervisor(
             };
             let _ = tokio::time::timeout(Duration::from_millis(500), flush_dc).await;
         }
-        let _ = peer.pc.close().await;
+        close_peer_bounded(&peer.pc).await;
 
         if exit_all {
             break 'session;
@@ -2332,6 +2360,9 @@ async fn run_session_supervisor(
                     continue 'session;
                 }
                 _ => {
+                    if initial_ice_failure {
+                        return Err(anyhow::anyhow!(ice_failure_message()));
+                    }
                     stop_reason.set("session_closed");
                     break 'session;
                 }
@@ -2352,6 +2383,27 @@ async fn run_session_supervisor(
         actions_executed: actions_executed.load(Ordering::SeqCst),
         stop_reason: stop_reason.get(),
     })
+}
+
+pub(crate) const PEER_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(crate) fn ice_failure_message() -> &'static str {
+    "WebRTC connection failed (ICE/UDP unreachable): the Skydive HTTPS handshake succeeded, \
+     but the WebRTC media channel could not connect. HTTP proxies (HTTPS_PROXY/HTTP_PROXY) \
+     only carry HTTPS signaling, not WebRTC UDP media; check firewall, VPN, or UDP network \
+     restrictions. (WebRTC 音视频通道连接失败：HTTPS 握手成功，但 UDP/ICE 不可达；\
+     HTTP 代理不转发 WebRTC UDP 流量，请检查防火墙、VPN 或 UDP 网络限制。)"
+}
+
+async fn close_peer_bounded(pc: &webrtc::peer_connection::RTCPeerConnection) {
+    match tokio::time::timeout(PEER_CLOSE_TIMEOUT, pc.close()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::debug!("peer close returned error: {e}"),
+        Err(_) => tracing::warn!(
+            "timed out closing WebRTC peer connection after {:?}; continuing teardown",
+            PEER_CLOSE_TIMEOUT
+        ),
+    }
 }
 
 fn summarize_session(v: &serde_json::Value) -> String {
@@ -2696,6 +2748,39 @@ mod tests {
             explicit_h265.codec_for_offer(VideoCodec::H265),
             VideoCodec::H264
         );
+    }
+
+    #[tokio::test]
+    async fn peer_drop_signal_fired_before_wait_is_not_lost() {
+        let stop_notify = Arc::new(Notify::new());
+        let peer_dropped = Arc::new(AtomicBool::new(false));
+
+        // Simulate on_peer_connection_state_change firing while the bridge loop is busy
+        // in a watchdog tick (no Notified future registered yet).
+        peer_dropped.store(true, Ordering::SeqCst);
+        stop_notify.notify_waiters();
+
+        let wait = async {
+            loop {
+                let notified = stop_notify.notified();
+                if peer_dropped.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_millis(100), wait)
+            .await
+            .expect("peer drop signal must not be lost when notified before select! polls");
+    }
+
+    #[test]
+    fn ice_failure_message_explains_udp_and_proxy_limits() {
+        let msg = ice_failure_message();
+        assert!(msg.contains("ICE/UDP"));
+        assert!(msg.contains("HTTPS_PROXY"));
+        assert!(msg.contains("UDP"));
+        assert!(msg.contains("WebRTC 音视频通道连接失败"));
     }
 
     #[test]

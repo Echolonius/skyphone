@@ -1833,3 +1833,140 @@ async fn streaming_previews_are_not_acked_and_model_is_sent_in_handshake() {
         .collect();
     assert_eq!(ids, vec!["real_text", "real_stop"]);
 }
+
+#[tokio::test]
+async fn ice_unreachable_candidates_fail_fast_with_readable_error_and_cleanup() {
+    let _serial = ENV_LOCK.lock().await;
+    let real_home = std::env::var("HOME").ok();
+    let tmp = tempfile::tempdir().unwrap();
+    let (adb, state_dir) = write_fake_adb_awake(tmp.path());
+    let _env = EnvGuard::set(&[
+        (
+            "FAKE_ADB_STATE_DIR",
+            state_dir.to_string_lossy().into_owned(),
+        ),
+        (
+            "HOME",
+            tmp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("NO_PROXY", "127.0.0.1,localhost".to_owned()),
+    ]);
+    let cached = tmp.path().join("home/.skyphone/bin/scrcpy-server-v5.1");
+    if !seed_scrcpy_cache(real_home.as_deref(), &cached) {
+        eprintln!("skipping ICE failure test: no scrcpy-server binary cached");
+        return;
+    }
+    spawn_fake_scrcpy_server(&state_dir);
+
+    let app = Router::new().route(
+        "/realtime/sd",
+        post(|Json(body): Json<Value>| async move {
+            let offer = body["transport"]["sdp"].as_str().unwrap().to_owned();
+            let mut m = skyphone::media::webrtc::configure_media_engine_for_codec(
+                skyphone::scrcpy::VideoCodec::H264,
+            )
+            .unwrap();
+            let mut reg = Registry::new();
+            reg = register_default_interceptors(reg, &mut m).unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(m)
+                .with_interceptor_registry(reg)
+                .build();
+            let pc = Arc::new(
+                api.new_peer_connection(RTCConfiguration::default())
+                    .await
+                    .unwrap(),
+            );
+            pc.set_remote_description(
+                webrtc::peer_connection::sdp::session_description::RTCSessionDescription::offer(
+                    offer,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+            let answer = pc.create_answer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(answer).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), gather.recv()).await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            let _ = pc.close().await;
+            let mut port = 41000u16;
+            let blackhole = sdp
+                .lines()
+                .map(|line| {
+                    if line.starts_with("a=candidate:") {
+                        let parts: Vec<&str> = line.split_whitespace().collect();
+                        if parts.len() >= 8 {
+                            port += 1;
+                            format!(
+                                "{} {} {} {} 192.0.2.1 {} {}",
+                                parts[0],
+                                parts[1],
+                                parts[2],
+                                parts[3],
+                                port,
+                                parts[6..].join(" ")
+                            )
+                        } else {
+                            line.to_owned()
+                        }
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            (
+                StatusCode::CREATED,
+                Json(json!({"session":{"id":"ice-unreachable"},"transport":{"sdp":blackhole}})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sd_url = format!("http://{}/realtime/sd", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let auth_file = tmp.path().join("auth.json");
+    save_credentials(&auth_file, &test_creds()).unwrap();
+
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(25),
+        run_session(SessionOptions {
+            text: Some("connect".to_owned()),
+            max_duration: Some(45.0),
+            reconnect_policy: skyphone::reconnect::ReconnectPolicy::Never,
+            adaptive_bitrate: false,
+            ..SessionOptions::for_device(
+                adb,
+                "fake-serial",
+                ScrcpyConfig::default(),
+                auth_file,
+                sd_url,
+            )
+        }),
+    )
+    .await
+    .expect("ICE failure must not hang until max_duration")
+    .expect_err("unreachable ICE candidates must surface an error");
+
+    let elapsed = started.elapsed();
+    let msg = err.to_string();
+    assert!(msg.contains("ICE/UDP"), "unexpected error: {msg}");
+    assert!(msg.contains("HTTPS_PROXY"), "unexpected error: {msg}");
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "ICE failure should fail fast (~12s + <=2s close), took {elapsed:?}"
+    );
+
+    let events = std::fs::read_to_string(state_dir.join("events.log")).unwrap();
+    assert!(
+        events.contains("remove tcp:"),
+        "missing forward cleanup: {events}"
+    );
+    assert!(
+        events.contains("kill_remote"),
+        "missing remote kill: {events}"
+    );
+}
