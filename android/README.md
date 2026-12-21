@@ -54,6 +54,7 @@ adb shell settings put secure accessibility_enabled 1
 
 - `MainActivity.kt`：首页状态、权限引导、浏览器登录和录屏授权
 - `ui/Brand.kt`、`ui/Guide.kt`、`ui/SettingsPage.kt`：原生粒子标志、本地教学和设置
+- 正式图标：`mipmap-anydpi-v26/ic_launcher.xml` 与 `ic_launcher_round.xml` 使用 `drawable/ic_launcher_background.xml`（全出血浅灰渐变，无白边）、`ic_launcher_foreground.xml`（蓝色双弧倾斜手机，位于 66dp 安全区内）与 `ic_launcher_monochrome.xml`（Android 13+ 主题单色）；`drawable/ic_splash_logo.xml` 用于深浅色启动画面，`drawable/mark.xml` 为 24dp 通知栏小图标
 - `service/OverlayService.kt`：前台服务（`microphone` + `mediaProjection`）、会话生命周期、旋转监听、命令队列
 - VoiceAudio.kt 负责音频焦点、耳机路由和释放，TurnMeter.kt 仅用 PCM 能量估计话末与插话，不缓存语音
 - `capture/ProjectionCapturer.kt`：`MediaProjection` → `VirtualDisplay` → `SurfaceTextureHelper` → WebRTC `VideoFrame`，可手动导出采屏 PNG
