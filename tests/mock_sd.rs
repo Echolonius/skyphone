@@ -26,6 +26,14 @@ impl EnvGuard {
         }
         Self(saved)
     }
+
+    fn remove(mut self, keys: &[&'static str]) -> Self {
+        for k in keys {
+            self.0.push((*k, std::env::var(k).ok()));
+            std::env::remove_var(k);
+        }
+        self
+    }
 }
 
 impl Drop for EnvGuard {
@@ -1832,4 +1840,160 @@ async fn streaming_previews_are_not_acked_and_model_is_sent_in_handshake() {
         .map(|r| r["command_id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["real_text", "real_stop"]);
+}
+
+#[tokio::test]
+async fn http_proxy_bypasses_loopback_without_no_proxy_and_session_succeeds() {
+    let _serial = ENV_LOCK.lock().await;
+    let real_home = std::env::var("HOME").ok();
+    let tmp = tempfile::tempdir().unwrap();
+
+    let proxy_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let hits_bg = Arc::clone(&proxy_hits);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut sock, _)) = proxy_listener.accept().await {
+            hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+
+    let probe_app = Router::new().route("/ping", axum::routing::get(|| async { "pong" }));
+    let probe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let probe_port = probe_listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(probe_listener, probe_app).await.unwrap() });
+
+    {
+        let _env = EnvGuard::set(&[("HTTPS_PROXY", format!("http://{proxy_addr}"))]).remove(&[
+            "NO_PROXY",
+            "no_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ]);
+
+        let client = skyphone::http::build_http_client().unwrap();
+        let r1 = client
+            .get(format!("http://127.0.0.1:{probe_port}/ping"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let r2 = client
+            .get(format!("http://localhost:{probe_port}/ping"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(
+            proxy_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "loopback must not go through proxy when NO_PROXY is unset"
+        );
+
+        let r3 = client
+            .get("http://non-loopback.skyphone.test/ping")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(proxy_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // Custom NO_PROXY entries are preserved alongside implicit loopback exclusions.
+    {
+        let _env = EnvGuard::set(&[
+            ("HTTPS_PROXY", format!("http://{proxy_addr}")),
+            ("NO_PROXY", "non-loopback.skyphone.test".to_owned()),
+        ])
+        .remove(&["no_proxy", "HTTP_PROXY", "http_proxy"]);
+        let client = skyphone::http::build_http_client().unwrap();
+        let r = client
+            .get(format!("http://127.0.0.1:{probe_port}/ping"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(proxy_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // End-to-end WebRTC loopback session with HTTPS_PROXY set and NO_PROXY unset.
+    let (adb, state_dir) = write_fake_adb_awake(tmp.path());
+    let _env = EnvGuard::set(&[
+        (
+            "FAKE_ADB_STATE_DIR",
+            state_dir.to_string_lossy().into_owned(),
+        ),
+        (
+            "HOME",
+            tmp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("HTTPS_PROXY", format!("http://{proxy_addr}")),
+    ])
+    .remove(&["NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy"]);
+    let cached = tmp.path().join("home/.skyphone/bin/scrcpy-server-v5.1");
+    if !seed_scrcpy_cache(real_home.as_deref(), &cached) {
+        eprintln!("skipping proxied loopback session test: no scrcpy-server binary cached");
+        return;
+    }
+    spawn_fake_scrcpy_server(&state_dir);
+
+    let lb = LoopbackState {
+        done: Arc::new(Notify::new()),
+        received_ack: Arc::new(Mutex::new(None)),
+        video_rtp_packets: Arc::new(Mutex::new(0)),
+        audio_rtp_packets: Arc::new(Mutex::new(0)),
+    };
+    let app = Router::new().route(
+        "/realtime/sd",
+        post({
+            let lb = lb.clone();
+            move |Json(body): Json<Value>| {
+                let lb = lb.clone();
+                async move {
+                    let offer = body["transport"]["sdp"].as_str().unwrap().to_owned();
+                    match webrtc_answerer(offer, lb).await {
+                        Ok(sdp) => (
+                            StatusCode::CREATED,
+                            Json(json!({"session":{"id":"sess-proxied-loop"},"transport":{"sdp":sdp}})),
+                        ),
+                        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"err": e}))),
+                    }
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sd_url = format!("http://{}/realtime/sd", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let auth_file = tmp.path().join("auth.json");
+    save_credentials(&auth_file, &test_creds()).unwrap();
+    let summary = tokio::time::timeout(
+        Duration::from_secs(15),
+        run_session(SessionOptions {
+            text: Some("Tap the button".to_owned()),
+            ..SessionOptions::for_device(
+                adb,
+                "fake-serial",
+                ScrcpyConfig::default(),
+                auth_file,
+                sd_url,
+            )
+        }),
+    )
+    .await
+    .expect("proxied loopback session timed out")
+    .expect("proxied loopback session failed");
+
+    assert_eq!(summary.stop_reason, "server_closed");
+    assert_eq!(proxy_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(lb.received_ack.lock().await.is_some());
 }
