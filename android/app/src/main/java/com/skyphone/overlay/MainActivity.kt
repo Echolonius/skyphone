@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.*
 import android.view.ViewGroup.LayoutParams.*
@@ -20,20 +21,22 @@ import com.skyphone.overlay.net.SignIn
 import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.service.OverlayService
 import com.skyphone.overlay.ui.*
+import com.skyphone.overlay.webrtc.SkydiveRtcClient
+import kotlinx.coroutines.*
 
 enum class Page { HOME, GUIDE, SETTINGS, ACCOUNT, NETWORK, TOOLS, LOG }
 
 class MainActivity : Activity() {
     companion object {
-        const val EXTRA_AUTO_REQUEST_CAPTURE = "auto_request_capture"
+        private const val MIC = 204
         private const val CAPTURE = 201
         private const val NOTIFY = 203
     }
 
     val prefs by lazy { getSharedPreferences("skyphone_prefs", MODE_PRIVATE) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var frame: FrameLayout
     private var page = Page.HOME
-    private var stage = 0
     private var replay = false
     private var accountFromHome = false
     val signIn by lazy { SignIn.get(this) }
@@ -42,12 +45,19 @@ class MainActivity : Activity() {
     private var cancelled = false
     private var capturing = false
     private var waiting: Step? = null
-    private var initialText: String? = null
+    private var accessDeadline = 0L
+    private var opened = SystemClock.elapsedRealtime()
+    private var permissionTime = 0L
+    private var promptAt = 0L
+    private var launchPending = false
+    private var grant: Intent? = null
+    private var resumingVoice = false
     private var rendered: Step? = null
     private var resumed = false
     private val status get() = OverlayService.status
-    private fun step() = nextStep(status, account, Settings.canDrawOverlays(this),
-        SkyAccessibilityService.instance != null, OverlayService.instance != null, cancelled)
+    fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun step() = nextStep(status, account, hasMic(),
+        SkyAccessibilityService.instance != null, OverlayService.instance?.muted == true, cancelled)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,58 +74,66 @@ class MainActivity : Activity() {
             }
         }
         setContentView(frame)
-        page = if (prefs.getBoolean("guided", false)) Page.HOME else Page.GUIDE
+        page = if (prefs.getBoolean("voice_guided", false)) Page.HOME else Page.GUIDE
         savedInstanceState?.let {
             page = Page.valueOf(it.getString("page")!!)
-            stage = it.getInt("stage")
             cancelled = it.getBoolean("cancelled")
-            capturing = it.getBoolean("capturing")
             replay = it.getBoolean("replay")
             accountFromHome = it.getBoolean("accountFromHome")
-            waiting = it.getString("waiting")?.let(Step::valueOf)
         }
-        initialText = lastNonConfigurationInstance as? String
         onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
         refreshAccount()
         show(page)
         if (savedInstanceState == null) handle(intent)
+        // Render readiness immediately. Polling still covers external permission and mute changes.
+        scope.launch {
+            OverlayService.changes.collect {
+                if (resumed && page == Page.HOME && rendered != step()) show(Page.HOME)
+            }
+        }
     }
-
-    override fun onRetainNonConfigurationInstance(): Any? = initialText
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("page", page.name)
-        out.putInt("stage", stage)
         out.putBoolean("replay", replay)
         out.putBoolean("accountFromHome", accountFromHome)
         out.putBoolean("cancelled", cancelled)
-        out.putBoolean("capturing", capturing)
-        out.putString("waiting", waiting?.name)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        opened = SystemClock.elapsedRealtime()
         handle(intent)
     }
 
     private fun handle(intent: Intent) {
-        if (intent.action == Intent.ACTION_VIEW) {
+        launchPending = false
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
             val raw = intent.dataString.orEmpty()
             intent.data = null
+            resumingVoice = false
+            waiting = null
+            capturing = false
+            grant = null
             signIn.receive(raw)
             refreshAccount()
             show(Page.ACCOUNT)
             return
         }
-        if (intent.getBooleanExtra(EXTRA_AUTO_REQUEST_CAPTURE, false) && !status.active && !capturing &&
-            OverlayService.instance?.consumeCaptureRequest() == true) {
-            intent.removeExtra(EXTRA_AUTO_REQUEST_CAPTURE)
-            initialText = OverlayService.instance?.takePendingInstruction()
-            refreshAccount()
+        if (status.active || intent.action == Intent.ACTION_VIEW) {
+            resumingVoice = false
+            waiting = null
+            capturing = false
+            grant = null
             show(Page.HOME)
-            if (step() in listOf(Step.READY, Step.FLOATING, Step.CANCELLED, Step.RETRY)) capture()
-        } else if (status.active && !capturing) show(Page.HOME)
+        } else if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
+            !capturing && waiting == null && prefs.getBoolean("voice_guided", false)) {
+            permissionTime = 0
+            show(Page.HOME)
+            launchPending = step() == Step.READY
+        }
     }
 
     fun refreshAccount() {
@@ -132,12 +150,16 @@ class MainActivity : Activity() {
         override fun run() {
             if (!resumed) return
             if (page == Page.HOME) {
+                if (accessDeadline > 0) {
+                    if (SystemClock.elapsedRealtime() >= accessDeadline) accessDeadline = 0
+                    else if (SkyAccessibilityService.instance != null) {
+                        accessDeadline = 0
+                        proceed(step())
+                        return
+                    }
+                }
                 val current = step()
                 if (current != rendered) show(Page.HOME)
-                if (waiting == Step.ACCESS && SkyAccessibilityService.instance != null) {
-                    waiting = null
-                    if (current == Step.READY) enableBall()
-                }
             }
             frame.removeCallbacks(this)
             if (page == Page.HOME) frame.postDelayed(this, 500)
@@ -148,6 +170,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         signIn.onResult = { success ->
+            OverlayService.accountReplaced()
             refreshAccount()
             if (success) {
                 toast("已登录 ChatGPT")
@@ -157,30 +180,63 @@ class MainActivity : Activity() {
         signIn.expirePending()
         refreshAccount()
         if (page == Page.HOME && signIn.waiting) show(Page.ACCOUNT)
-        else if (page == Page.SETTINGS || page == Page.ACCOUNT) show(page)
-        if (page == Page.HOME && waiting == Step.OVERLAY) {
-            waiting = null
-            if (step() == Step.READY) enableBall()
-        }
+        else if (page == Page.SETTINGS || page == Page.ACCOUNT ||
+            (page == Page.HOME && status.active)) show(page)
         frame.removeCallbacks(refresh)
         refresh.run()
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        if (page != Page.HOME || status.active) {
+            launchPending = false
+            resumingVoice = false
+            grant = null
+            return
+        }
+        if (waiting == Step.ACCESS || waiting == Step.MIC) {
+            resumingVoice = if (waiting == Step.MIC) hasMic() else SkyAccessibilityService.instance != null
+            if (waiting == Step.ACCESS && !resumingVoice) accessDeadline = SystemClock.elapsedRealtime() + 2000
+            endPrompt()
+        }
+        grant?.let { data ->
+            grant = null
+            if (!hasMic() || SkyAccessibilityService.instance == null) return
+            runCatching {
+                startForegroundService(Intent(this, OverlayService::class.java).apply {
+                    action = OverlayService.ACTION_START_SESSION
+                    putExtra(OverlayService.EXTRA_RESULT_CODE, RESULT_OK)
+                    putExtra(OverlayService.EXTRA_RESULT_DATA, data)
+                    putExtra("opened", opened)
+                    putExtra("permissions", permissionTime)
+                })
+            }.onFailure { toast("无法开始会话，请检查麦克风和共享权限") }
+            return
+        }
+        if (resumingVoice || launchPending) {
+            resumingVoice = false
+            launchPending = false
+            proceed(step())
+        }
+    }
+
     override fun onPause() {
         signIn.onResult = null
+        accessDeadline = 0
         resumed = false
         frame.removeCallbacks(refresh)
         super.onPause()
     }
 
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
     fun back() {
         when (page) {
-            Page.GUIDE -> if (stage == 0) finishGuide() else {
-                stage--
-                show(Page.GUIDE)
-            }
+            Page.GUIDE -> finishGuide()
             Page.HOME -> {
-                initialText = null
                 cancelled = false
                 waiting = null
                 moveTaskToBack(true)
@@ -196,13 +252,12 @@ class MainActivity : Activity() {
     }
 
     fun startGuide() {
-        stage = 0
         replay = true
         show(Page.GUIDE)
     }
 
     private fun finishGuide() {
-        prefs.edit().putBoolean("guided", true).apply()
+        prefs.edit().putBoolean("voice_guided", true).apply()
         show(if (replay) Page.SETTINGS else Page.HOME)
     }
 
@@ -217,11 +272,10 @@ class MainActivity : Activity() {
         } else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val content = when (target) {
             Page.HOME -> home()
-            Page.GUIDE -> guide(stage, {
-                if (stage == 3) finishGuide() else {
-                    stage++
-                    show(Page.GUIDE)
-                }
+            Page.GUIDE -> guide({
+                replay = false
+                finishGuide()
+                beginVoice()
             }, ::finishGuide)
             else -> settingsPage(target)
         }
@@ -259,6 +313,16 @@ class MainActivity : Activity() {
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 isAccessibilityHeading = true
             }, if (wide) 14 else 28)
+            val detail = when {
+                current == Step.CONNECTING -> "连接完成后再说话"
+                status.active && !OverlayService.notificationsVisible(context) -> "通知已关闭，请回到这里停止共享"
+                status.active -> "正在共享屏幕 · 可从通知停止"
+                current == Step.MIC -> "仅在会话期间使用，可随时静音"
+                current == Step.READY -> "确认共享屏幕后即可连续说话"
+                current == Step.RETRY -> OverlayService.failure
+                else -> ""
+            }
+            if (detail.isNotEmpty()) put(label(detail, 16, muted), 12)
         }
         val controls = stack().apply {
             val vertical = !wide && resources.configuration.fontScale > 1.55f
@@ -283,8 +347,14 @@ class MainActivity : Activity() {
             val hint = listOfNotNull(if (fast) "用量最高约 10×" else null,
                 if (status.active) "切换速度下次会话生效" else null).joinToString(" · ")
             put(label(hint, 15, muted).apply { minimumHeight = dp(28) }, 6)
+            if (status.active && current != Step.CONNECTING) {
+                put(button(if (current == Step.MUTED) "恢复麦克风" else "静音") {
+                    OverlayService.instance?.toggleMute()
+                    show(Page.HOME)
+                }, 8)
+            }
             put(button(if (capturing) "等待授权…" else current.action, true) {
-                if (current == step() && !capturing) proceed(current)
+                if (current == step() && !capturing) beginVoice()
             }.apply { isEnabled = !capturing }, 16)
         }
         if (wide) {
@@ -301,6 +371,23 @@ class MainActivity : Activity() {
         }
     }
 
+    fun beginVoice() {
+        accessDeadline = 0
+        opened = SystemClock.elapsedRealtime()
+        permissionTime = 0
+        proceed(step())
+    }
+
+    private fun prompt(step: Step) {
+        waiting = step
+        promptAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun endPrompt() {
+        permissionTime += SystemClock.elapsedRealtime() - promptAt
+        waiting = null
+    }
+
     private fun proceed(current: Step) {
         when (current) {
             Step.ACCOUNT, Step.EXPIRED -> {
@@ -308,45 +395,43 @@ class MainActivity : Activity() {
                 show(Page.ACCOUNT)
             }
             Step.IDENTITY -> show(Page.ACCOUNT)
-            Step.OVERLAY, Step.ACCESS -> {
-                val overlay = current == Step.OVERLAY
-                AlertDialog.Builder(this)
-                    .setTitle(current.title)
-                    .setMessage(if (overlay) "在系统列表里选择 Skyphone，允许在其他应用上层显示指令条。"
-                        else "在已安装的服务中开启 Skyphone，允许它按你的指令点按、滑动和输入文字。")
-                    .setPositiveButton("前往设置") { _, _ ->
-                        waiting = current
-                        open(if (overlay) Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                            else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }.setNegativeButton("稍后", null).show()
+            Step.MIC -> {
+                if (prefs.getBoolean("mic_asked", false) &&
+                    !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                    toast("请在权限中允许使用麦克风")
+                    prompt(Step.MIC)
+                    open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } else {
+                    prefs.edit().putBoolean("mic_asked", true).apply()
+                    prompt(current)
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC)
+                }
             }
-            Step.READY -> enableBall()
-            Step.FLOATING -> if (initialText != null) capture() else {
-                OverlayService.instance?.openPanel()
-                moveTaskToBack(true)
+            Step.ACCESS -> AlertDialog.Builder(this)
+                .setTitle(current.title)
+                .setMessage("在已安装的服务中开启 Skyphone，允许它按你的指令点按、滑动和输入文字。")
+                .setPositiveButton("前往设置") { _, _ ->
+                    prompt(current)
+                    open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }.setNegativeButton("稍后", null).show()
+            Step.CONNECTING, Step.LIVE, Step.RUNNING, Step.MUTED -> OverlayService.instance?.stopSession("user_stop")
+            Step.READY, Step.CANCELLED, Step.RETRY -> {
+                if (!prefs.getBoolean("asked_notify", false) &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    prefs.edit().putBoolean("asked_notify", true).apply()
+                    prompt(Step.READY)
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY)
+                } else capture()
             }
-            Step.CONNECTING, Step.LIVE, Step.RUNNING -> OverlayService.instance?.stopSession("user_stop")
-            Step.CANCELLED, Step.RETRY -> capture()
         }
-    }
-
-    private fun enableBall() {
-        if (!prefs.getBoolean("asked_notify", false) &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            prefs.edit().putBoolean("asked_notify", true).apply()
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY)
-        } else showBall()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == NOTIFY) showBall()
-    }
-
-    private fun showBall() {
-        if (step() != Step.READY) return
-        if (initialText != null) capture()
-        else startForegroundService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SHOW_OVERLAY))
+        if ((requestCode != MIC && requestCode != NOTIFY) || waiting == null) return
+        endPrompt()
+        if (requestCode == MIC && !hasMic()) toast("未开启麦克风，可在首页重新授权")
+        else resumingVoice = true
     }
 
     fun open(intent: Intent) {
@@ -359,6 +444,10 @@ class MainActivity : Activity() {
     private fun capture() {
         if (capturing || status.active) return
         capturing = true
+        scope.launch(Dispatchers.Default) {
+            runCatching { SkydiveRtcClient.initialize(applicationContext) }
+        }
+        prompt(Step.CANCELLED)
         show(Page.HOME)
         val manager = getSystemService(MediaProjectionManager::class.java)
         runCatching {
@@ -368,6 +457,7 @@ class MainActivity : Activity() {
             startActivityForResult(request, CAPTURE)
         }.onFailure {
             capturing = false
+            endPrompt()
             cancelled = true
             show(Page.HOME)
         }
@@ -376,19 +466,11 @@ class MainActivity : Activity() {
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == CAPTURE) {
+        if (requestCode == CAPTURE && capturing) {
+            endPrompt()
             capturing = false
             cancelled = resultCode != RESULT_OK || data == null
-            if (!cancelled) {
-                startForegroundService(Intent(this, OverlayService::class.java).apply {
-                    action = OverlayService.ACTION_START_SESSION
-                    putExtra(OverlayService.EXTRA_RESULT_CODE, resultCode)
-                    putExtra(OverlayService.EXTRA_RESULT_DATA, data)
-                    putExtra(OverlayService.EXTRA_TEXT, initialText)
-                })
-                initialText = null
-                moveTaskToBack(true)
-            }
+            if (!cancelled) grant = data
             show(Page.HOME)
         }
     }

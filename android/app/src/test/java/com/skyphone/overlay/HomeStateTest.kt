@@ -10,10 +10,10 @@ class HomeStateTest {
         val status = SessionStatus.DISCONNECTED
         assertEquals(Step.ACCOUNT, nextStep(status, Account.MISSING, false, false, false, false))
         assertEquals(Step.EXPIRED, nextStep(status, Account.EXPIRED, true, true, false, false))
-        assertEquals(Step.OVERLAY, nextStep(status, Account.READY, false, false, false, false))
+        assertEquals(Step.MIC, nextStep(status, Account.READY, false, false, false, false))
         assertEquals(Step.ACCESS, nextStep(status, Account.READY, true, false, false, false))
         assertEquals(Step.READY, nextStep(status, Account.READY, true, true, false, false))
-        assertEquals(Step.FLOATING, nextStep(status, Account.READY, true, true, true, false))
+        assertEquals(Step.MUTED, nextStep(SessionStatus.CONNECTED, Account.READY, true, true, true, false))
     }
 
     @Test

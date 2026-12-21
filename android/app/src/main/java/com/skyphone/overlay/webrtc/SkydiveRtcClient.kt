@@ -38,9 +38,6 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
-import org.webrtc.VideoCodecStatus
-import org.webrtc.VideoEncoder
-import org.webrtc.VideoEncoderFactory
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -50,15 +47,10 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-const val ANDROID_SESSION_CONTEXT =
-    "You are controlling a real Android phone (portrait touch screen), NOT a macOS desktop. " +
-        "Left click = single tap. Right click = long press (~600ms). " +
-        "Drag (move to start, computer.drag, computer.move steps, computer.release) = swipe or drag. " +
-        "Esc/Back key = Android Back. Home key = Android Home screen. " +
-        "There is no menu bar, no Command/Ctrl shortcuts, no mouse cursor. " +
-        "After each action, wait for the screen to update before deciding the next step."
-
 sealed interface RtcEvent {
+    data object FirstSample : RtcEvent
+    data object AudioFailure : RtcEvent
+    data class Speaking(val active: Boolean) : RtcEvent
     data object ChannelOpen : RtcEvent
     data class SessionCreated(val raw: JSONObject, val atMs: Long) : RtcEvent
     data class InputAccepted(val raw: JSONObject) : RtcEvent
@@ -97,8 +89,22 @@ class SkydiveRtcClient(
     private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var statsJob: Job? = null
     private var connectStartMs = 0L
-    private var sessionCreatedReceived = false
-    private var pendingInitialText: String? = null
+    private var firstSample = true
+    private val meter = TurnMeter { line -> scope.launch { OverlayLog.i(line) } }
+    @Volatile private var muted = false
+
+    fun setMuted(value: Boolean) {
+        muted = value
+        audioDeviceModule?.setMicrophoneMute(value)
+        audioTrack?.setEnabled(!value)
+    }
+
+    fun duck(value: Boolean) {
+        audioDeviceModule?.setSpeakerMute(value)
+    }
+
+    fun firstAction() = meter.response(SystemClock.elapsedRealtime(), false)
+
     private var iceGatheringDone = CompletableDeferred<Unit>()
 
     @Volatile
@@ -110,37 +116,58 @@ class SkydiveRtcClient(
         private set
 
     fun createCapturerObserver(): Pair<SurfaceTextureHelper, CapturerObserver> {
-        val egl = eglBase ?: EglBase.create().also { eglBase = it }
+        val f = ensureFactory()
+        val egl = checkNotNull(eglBase)
         val helper = surfaceTextureHelper ?: SurfaceTextureHelper.create("SkyCaptureThread", egl.eglBaseContext)
             .also { surfaceTextureHelper = it }
-        val f = ensureFactory()
         val vs = videoSource ?: f.createVideoSource(true).also { videoSource = it }
         return helper to vs.capturerObserver
     }
 
+    companion object {
+        private var initialized = false
+
+        @Synchronized fun initialize(context: Context) {
+            if (initialized) return
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions
+                .builder(context.applicationContext).createInitializationOptions())
+            initialized = true
+        }
+    }
+
     private fun ensureFactory(): PeerConnectionFactory {
         factory?.let { return it }
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .createInitializationOptions(),
-        )
+        initialize(context)
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
-        val encoderFactory = LoggingEncoderFactory(
-            DefaultVideoEncoderFactory(egl.eglBaseContext, true, true),
-        )
+        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
         val adm = JavaAudioDeviceModule.builder(context.applicationContext)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
-            .createAudioDeviceModule()
-            .also {
-                audioDeviceModule = it
-                if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) {
-                    it.setMicrophoneMute(true)
+            .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setUseLowLatency(true)
+            .setEnableVolumeLogger(false)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(error: String) = onEvent(RtcEvent.AudioFailure)
+                override fun onWebRtcAudioRecordStartError(code: JavaAudioDeviceModule.AudioRecordStartErrorCode,
+                    error: String) = onEvent(RtcEvent.AudioFailure)
+                override fun onWebRtcAudioRecordError(error: String) = onEvent(RtcEvent.AudioFailure)
+            })
+            .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                override fun onWebRtcAudioTrackInitError(error: String) = onEvent(RtcEvent.AudioFailure)
+                override fun onWebRtcAudioTrackStartError(code: JavaAudioDeviceModule.AudioTrackStartErrorCode,
+                    error: String) = onEvent(RtcEvent.AudioFailure)
+                override fun onWebRtcAudioTrackError(error: String) = onEvent(RtcEvent.AudioFailure)
+            })
+            .setSamplesReadyCallback { samples ->
+                if (firstSample) {
+                    firstSample = false
+                    onEvent(RtcEvent.FirstSample)
                 }
+                val loud = !muted && TurnMeter.audible(ByteBuffer.wrap(samples.data), 700)
+                meter.input(SystemClock.elapsedRealtime(), loud)?.let { onEvent(RtcEvent.Speaking(it)) }
             }
+            .createAudioDeviceModule().also { audioDeviceModule = it }
         return PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
@@ -152,13 +179,10 @@ class SkydiveRtcClient(
     suspend fun connect(
         creds: Credentials,
         proxyUrl: String?,
-        initialText: String?,
         model: String = SkydiveApi.DEFAULT_MODEL,
     ) {
         disconnectPeerOnly()
         connectStartMs = SystemClock.elapsedRealtime()
-        sessionCreatedReceived = false
-        pendingInitialText = initialText?.takeIf { it.isNotBlank() }
         iceGatheringDone = CompletableDeferred()
 
         val f = ensureFactory()
@@ -202,6 +226,17 @@ class SkydiveRtcClient(
                 if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
+                    var firstDecoded = true
+                    track.addSink { pcm, bits, _, _, _, _ ->
+                        if (bits == 16 && TurnMeter.audible(pcm, 160)) {
+                            val decoded = SystemClock.elapsedRealtime()
+                            if (firstDecoded) {
+                                firstDecoded = false
+                                scope.launch { OverlayLog.i("voice remoteDecodedMs=${decoded - connectStartMs}") }
+                            }
+                            meter.response(decoded, true)
+                        }
+                    }
                 }
             }
         }
@@ -283,32 +318,6 @@ class SkydiveRtcClient(
         startStatsLoop(pc)
     }
 
-    fun sendTextInstruction(text: String, includeAndroidContext: Boolean): Boolean {
-        val dc = dataChannel ?: return false
-        if (dc.state() != DataChannel.State.OPEN) {
-            OverlayLog.w("DataChannel not open; cannot send instruction")
-            return false
-        }
-        val payloadText = if (includeAndroidContext) {
-            "$text\n\n[Client context] $ANDROID_SESSION_CONTEXT"
-        } else {
-            text
-        }
-        val msg = JSONObject()
-            .put("type", "input.text.append")
-            .put("event_id", "event_${UUID.randomUUID().toString().replace("-", "")}")
-            .put("submission_id", UUID.randomUUID().toString())
-            .put("text", payloadText)
-            .put("source", "typed")
-        val sent = sendDcText(msg.toString())
-        if (sent) {
-            OverlayLog.i("Sent input.text.append (chars=${text.length}, androidContext=$includeAndroidContext)")
-        } else {
-            OverlayLog.w("DataChannel rejected input.text.append")
-        }
-        return sent
-    }
-
     fun sendCommandResults(results: List<JSONObject>): Boolean {
         val dc = dataChannel ?: return false
         if (dc.state() != DataChannel.State.OPEN || results.isEmpty()) return false
@@ -333,13 +342,8 @@ class SkydiveRtcClient(
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (val type = json.optString("type")) {
             "session.created" -> {
-                sessionCreatedReceived = true
                 OverlayLog.i("Event session.created (+${now - connectStartMs}ms since connect start)")
                 onEvent(RtcEvent.SessionCreated(json, now))
-                pendingInitialText?.let { text ->
-                    pendingInitialText = null
-                    sendTextInstruction(text, includeAndroidContext = true)
-                }
             }
             "input.accepted" -> onEvent(RtcEvent.InputAccepted(json))
             "computer.commands" -> {
@@ -412,7 +416,7 @@ class SkydiveRtcClient(
         var lastBytes = 0L
         var lastFramesSent = 0L
         var lastAt = SystemClock.elapsedRealtime()
-        statsJob = scope.launch {
+        statsJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
                 delay(5000)
                 val currentPc = peerConnection ?: break
@@ -529,38 +533,4 @@ class SkydiveRtcClient(
         eglBase = null
         scope.cancel()
     }
-}
-
-private class LoggingEncoderFactory(
-    private val delegate: DefaultVideoEncoderFactory,
-) : VideoEncoderFactory {
-    override fun createEncoder(info: org.webrtc.VideoCodecInfo?): VideoEncoder? {
-        val enc = delegate.createEncoder(info) ?: return null
-        OverlayLog.i("VideoEncoder created for ${info?.name}")
-        return object : VideoEncoder {
-            override fun initEncode(settings: VideoEncoder.Settings?, callback: VideoEncoder.Callback?): VideoCodecStatus {
-                OverlayLog.i(
-                    "Encoder initEncode ${info?.name} ${settings?.width}x${settings?.height} " +
-                        "startBitrate=${settings?.startBitrate}bps maxFps=${settings?.maxFramerate}",
-                )
-                return enc.initEncode(settings, callback)
-            }
-
-            override fun encode(frame: org.webrtc.VideoFrame?, encodeInfo: VideoEncoder.EncodeInfo?): VideoCodecStatus =
-                enc.encode(frame, encodeInfo)
-
-            override fun setRateAllocation(allocation: VideoEncoder.BitrateAllocation?, framerate: Int): VideoCodecStatus =
-                enc.setRateAllocation(allocation, framerate)
-
-            override fun getScalingSettings(): VideoEncoder.ScalingSettings = enc.scalingSettings
-            override fun getImplementationName(): String = enc.implementationName
-            override fun setRates(rcParameters: VideoEncoder.RateControlParameters?): VideoCodecStatus =
-                enc.setRates(rcParameters)
-
-            override fun getEncoderInfo(): VideoEncoder.EncoderInfo = enc.encoderInfo
-            override fun release(): VideoCodecStatus = enc.release()
-        }
-    }
-
-    override fun getSupportedCodecs(): Array<org.webrtc.VideoCodecInfo> = delegate.supportedCodecs
 }

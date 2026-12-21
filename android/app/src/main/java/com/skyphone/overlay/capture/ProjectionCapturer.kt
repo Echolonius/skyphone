@@ -6,11 +6,11 @@ import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
-import android.os.Handler
 import android.os.SystemClock
 import android.view.Surface
 import com.skyphone.overlay.OverlayLog
 import org.webrtc.CapturerObserver
+import org.webrtc.ThreadUtils
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCapturer
 import org.webrtc.VideoFrame
@@ -75,8 +75,8 @@ class ProjectionCapturer(
 
     override fun startCapture(w: Int, h: Int, fps: Int) {
         val helper = surfaceTextureHelper ?: error("SurfaceTextureHelper not initialized")
-        val handler: Handler = helper.handler
-        handler.post {
+        // Serialize allocation and disposal with frames. Propagate projection failures to the service.
+        ThreadUtils.invokeAtFrontUninterruptibly(helper.handler, Runnable {
             width = w
             height = h
             targetFps = fps.coerceIn(1, 30)
@@ -84,15 +84,21 @@ class ProjectionCapturer(
             if (capturing && virtualDisplay != null && surface != null) {
                 OverlayLog.i("Capture already active; resizing existing VirtualDisplay to ${w}x${h}")
                 changeCaptureFormat(w, h, fps)
-                return@post
+                return@Runnable
             }
             helper.setTextureSize(w, h)
             helper.startListening(sink)
-            createDisplay(helper, w, h)
+            try {
+                createDisplay(helper, w, h)
+            } catch (error: Exception) {
+                helper.stopListening()
+                releaseDisplay()
+                throw error
+            }
             capturing = true
             observer?.onCapturerStarted(true)
             OverlayLog.i("VirtualDisplay started: ${w}x${h} @${targetFps}fps density=$densityDpi")
-        }
+        })
     }
 
     private fun createDisplay(helper: SurfaceTextureHelper, w: Int, h: Int) {
@@ -154,7 +160,7 @@ class ProjectionCapturer(
             OverlayLog.i("VirtualDisplay stopped (total frames=${framesCaptured.get()})")
         }
         if (helper != null) {
-            helper.handler.post(run)
+            ThreadUtils.invokeAtFrontUninterruptibly(helper.handler, run)
         } else {
             run.run()
         }

@@ -1,7 +1,6 @@
 package com.skyphone.overlay.ui
 
 import android.app.AlertDialog
-import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -77,7 +76,6 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
         put(label(title, 20, bold = true).apply { isAccessibilityHeading = true }, w = 0, weight = 1f)
         put(View(context), w = dp(48), h = dp(48))
     })
-    val service = OverlayService.instance
     val accountLabel = when (account) {
         Account.MISSING -> "未连接"
         Account.EXPIRED -> "已过期"
@@ -88,15 +86,9 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
         Page.SETTINGS -> {
             section("使用偏好")
             row("账号", accountLabel) { show(Page.ACCOUNT) }
-            row("悬浮球", if (service != null) "关闭" else "未开启") {
-                if (service == null) show(Page.HOME) else {
-                    AlertDialog.Builder(context).setTitle("关闭悬浮球并结束会话？")
-                        .setPositiveButton("关闭") { _, _ ->
-                            service.stopSession("user_stop")
-                            service.stopSelf()
-                            show(Page.HOME)
-                        }.setNegativeButton("取消", null).show()
-                }
+            row("语音控制", if (OverlayService.status.active) "返回会话" else "开启") {
+                show(Page.HOME)
+                if (!OverlayService.status.active) beginVoice()
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 val single = prefs.getBoolean("single_app", false)
@@ -107,13 +99,13 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
             }
             row("重看新手引导") { startGuide() }
             section("系统权限")
-            row("显示在其他应用上层", if (Settings.canDrawOverlays(context)) "已允许" else "未允许") {
-                open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            row("麦克风", if (hasMic()) "已允许" else "未允许") {
+                open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }
             row("无障碍服务", if (SkyAccessibilityService.instance != null) "已连接" else "未连接") {
                 open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
-            row("通知", if (getSystemService(NotificationManager::class.java).areNotificationsEnabled()) "已开启" else "已关闭") {
+            row("通知", if (OverlayService.notificationsVisible(context)) "已开启" else "已关闭") {
                 open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
             }
             section("高级")
@@ -161,6 +153,7 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
                         .setPositiveButton("退出登录") { _, _ ->
                             OverlayService.instance?.stopSession("logout")
                             val cleared = signIn.logout() and AuthManager.clearSession(filesDir)
+                            OverlayService.accountReplaced()
                             refreshAccount()
                             show(Page.ACCOUNT)
                             toast(if (cleared) "已退出登录" else "退出失败，请重试")
@@ -187,15 +180,7 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
             put(button("清除代理") { save("") }, 12)
         }
         Page.TOOLS -> {
-            section("悬浮与共享")
-            row("悬浮球模式", service?.mode?.label ?: "未开启") {
-                if (service == null) toast("请先开启悬浮球")
-                else AlertDialog.Builder(context).setTitle("悬浮球模式")
-                    .setItems(OverlayMode.entries.map { it.label }.toTypedArray()) { _, i ->
-                        service.changeMode(OverlayMode.entries[i])
-                        show(page)
-                    }.show()
-            }
+            section("屏幕共享")
             row("保存当前画面") { confirmSnapshot() }
             row("防截屏测试") { open(Intent(context, SecureTestActivity::class.java)) }
             section("无障碍")
@@ -207,16 +192,6 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
                     val svc = SkyAccessibilityService.instance
                     if (svc == null) toast("请先开启无障碍服务") else svc.typeText("你好，Skyphone")
                 }, 250)
-            }
-            row("手势自检") {
-                AlertDialog.Builder(context).setTitle("执行手势自检？")
-                    .setMessage("将长按、滑动、缩放、返回并回到桌面。")
-                    .setPositiveButton("开始") { _, _ ->
-                        if (SkyAccessibilityService.instance == null || OverlayService.status.active) {
-                            toast("请开启无障碍服务并先结束会话")
-                        } else startForegroundService(Intent(context, OverlayService::class.java)
-                            .setAction(OverlayService.ACTION_SELF_TEST))
-                    }.setNegativeButton("取消", null).show()
             }
             row("最近日志") { show(Page.LOG) }
         }
