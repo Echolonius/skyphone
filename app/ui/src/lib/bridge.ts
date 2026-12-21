@@ -150,8 +150,16 @@ export function createBridge(): SkyphoneBridge {
         return listen<DesktopState>("skyphone://state", (event) => callback(event.payload));
       },
       async subscribeFrames(onFrame) {
-        const channel = new Channel<Uint8Array>();
-        channel.onmessage = (buf) => onFrame(buf);
+        const channel = new Channel<ArrayBuffer | Uint8Array | number[]>();
+        channel.onmessage = (buf) => {
+          const bytes =
+            buf instanceof Uint8Array
+              ? buf
+              : buf instanceof ArrayBuffer
+                ? new Uint8Array(buf)
+                : new Uint8Array(buf);
+          onFrame(bytes);
+        };
         await tauriInvoke("subscribe_frames", { channel });
       },
       invoke<T>(command: string, args: Record<string, unknown> = {}) {
@@ -261,7 +269,15 @@ export function createBridge(): SkyphoneBridge {
           return state as T;
         }
         case "select_device": {
-          state.snapshot.selected_device = (args.deviceId as string) || null;
+          const nextId = (args.deviceId as string) || null;
+          state.snapshot.selected_device = nextId;
+          if (!state.snapshot.auth.signed_in && nextId && state.view.can_preview) {
+            scenario = "signed_out_preview";
+            const next = await resolveState();
+            next.snapshot.selected_device = nextId;
+            emit(next);
+            return undefined as T;
+          }
           for (const d of state.view.onboarding.devices) {
             d.is_selected = d.id === state.snapshot.selected_device;
           }
@@ -269,12 +285,16 @@ export function createBridge(): SkyphoneBridge {
           return undefined as T;
         }
         case "connect_device": {
-          scenario = state?.snapshot.phase === "preview_only" ? "connecting" : "connected";
+          if (!state?.snapshot.auth.signed_in) {
+            scenario = "signed_out_preview";
+          } else {
+            scenario = state?.snapshot.phase === "preview_only" ? "connecting" : "connected";
+          }
           emit(await resolveState());
           return undefined as T;
         }
         case "disconnect_device": {
-          scenario = "devices";
+          scenario = state?.snapshot.auth.signed_in ? "devices" : "signed_out_devices";
           emit(await resolveState());
           return undefined as T;
         }
@@ -294,7 +314,9 @@ export function createBridge(): SkyphoneBridge {
           return undefined as T;
         }
         case "start_oauth": {
-          scenario = "waiting";
+          scenario = state?.view.is_preview_only && !state?.snapshot.auth.signed_in
+            ? "signed_out_preview"
+            : "waiting";
           emit(await resolveState());
           return "https://chatgpt.com" as T;
         }

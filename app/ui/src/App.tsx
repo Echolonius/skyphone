@@ -180,6 +180,21 @@ export function App() {
     await runCommand("refresh_devices");
   }, [runCommand]);
 
+  const handleConnectDevice = React.useCallback(async () => {
+    const current = stateRef.current;
+    await runCommand("connect_device", {
+      deviceId: current?.snapshot.selected_device ?? null,
+    });
+  }, [runCommand]);
+
+  const handleStartAction = React.useCallback(() => {
+    if (stateRef.current?.view.onboarding.start_action === "start_oauth") {
+      void runCommand("start_oauth");
+    } else {
+      void handleConnectDevice();
+    }
+  }, [runCommand, handleConnectDevice]);
+
   const handleRetrySession = React.useCallback(async () => {
     setDismissedNoticeKey(null);
     const current = stateRef.current;
@@ -291,7 +306,7 @@ export function App() {
               <SessionPanel
                 state={state}
                 retrying={retryingControl}
-                onRetryPreview={() => void handleRetrySession()}
+                onPreviewAction={handleNoticeAction}
               />
             ) : (
               <OnboardingPanel
@@ -304,7 +319,8 @@ export function App() {
                 }}
                 onRefreshDevices={() => void handleRefreshDevices()}
                 onSelectDevice={(id) => void runCommand("select_device", { deviceId: id })}
-                onConnect={() => void handleRetrySession()}
+                onPreview={() => void handleConnectDevice()}
+                onStartAction={handleStartAction}
               />
             )}
           </aside>
@@ -314,6 +330,7 @@ export function App() {
           state={state}
           isMac={isMac}
           inputRef={inputRef}
+          onRequestAuth={() => void runCommand("start_oauth")}
           onSend={async (text) => {
             const res = await runCommand("send_instruction", { text });
             if (res !== undefined || bridge.isMock) {

@@ -255,7 +255,7 @@
   animation: tap-ripple 0.55s ease-out forwards;
 }
 
-@media (max-height: 720px) {
+@media (max-height: 780px) {
   #onboarding-panel {
     padding: 12px 14px;
   }
@@ -280,7 +280,28 @@
     display: none;
   }
   #device-list {
-    max-height: 116px;
+    max-height: 100px;
+  }
+}
+
+@media (max-height: 680px) {
+  #onboarding-panel {
+    padding: 8px 12px;
+  }
+  #onboarding-panel > div:first-child {
+    margin-bottom: 6px;
+  }
+  #onboarding-panel [data-testid] {
+    padding: 8px 10px;
+  }
+  #onboarding-panel [data-testid] > div:last-child {
+    margin-top: 8px;
+  }
+  #onboarding-panel [data-testid="step-account"] .step-desc {
+    display: none;
+  }
+  #device-list {
+    max-height: 84px;
   }
 }
 

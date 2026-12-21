@@ -39,8 +39,19 @@ fn localize_devices(devices: &mut [DeviceSummary], bundle: &LocaleBundle) {
     }
 }
 
+fn unauthorized_device() -> DeviceSummary {
+    DeviceSummary {
+        id: "R58M-unauth".to_owned(),
+        platform: "android".to_owned(),
+        name: "Pixel 9 Pro".to_owned(),
+        status: "unauthorized".to_owned(),
+        connection: "usb".to_owned(),
+        ..DeviceSummary::default()
+    }
+}
+
 fn build_state(scenario: &str, bundle: &LocaleBundle) -> crate::view::DesktopState {
-    let signed_out = scenario == "signed_out" || scenario == "waiting";
+    let signed_out = scenario.starts_with("signed_out") || scenario == "waiting";
     let mut prefs = Preferences {
         language: Some(bundle.locale.clone()),
         ..Preferences::default()
@@ -78,18 +89,11 @@ fn build_state(scenario: &str, bundle: &LocaleBundle) -> crate::view::DesktopSta
 
     if matches!(
         scenario,
-        "devices" | "acting" | "connected" | "voice" | "reconnecting"
+        "devices" | "signed_out_devices" | "acting" | "connected" | "voice" | "reconnecting"
     ) {
         let mut devices = vec![
             android_device(),
-            DeviceSummary {
-                id: "R58M-unauth".to_owned(),
-                platform: "android".to_owned(),
-                name: "Pixel 9 Pro".to_owned(),
-                status: "unauthorized".to_owned(),
-                connection: "usb".to_owned(),
-                ..DeviceSummary::default()
-            },
+            unauthorized_device(),
             DeviceSummary {
                 id: "ios-sim-1".to_owned(),
                 platform: "ios".to_owned(),
@@ -106,10 +110,39 @@ fn build_state(scenario: &str, bundle: &LocaleBundle) -> crate::view::DesktopSta
         localize_devices(&mut devices, bundle);
         snap.devices = devices;
         snap.selected_device = Some("cd198c0".to_owned());
-        snap.phase = AppPhase::DeviceFound;
+        snap.phase = if signed_out {
+            AppPhase::SignedOut
+        } else {
+            AppPhase::DeviceFound
+        };
     }
 
     match scenario {
+        "signed_out_unauthorized" => {
+            let mut dev = unauthorized_device();
+            dev.detail = dev.localized_detail(&bundle.locale);
+            snap.devices = vec![dev.clone()];
+            snap.selected_device = Some(dev.id.clone());
+            snap.phase = AppPhase::SignedOut;
+        }
+        "signed_out_preview" => {
+            let mut dev = android_device();
+            dev.detail = dev.localized_detail(&bundle.locale);
+            snap.devices = vec![dev.clone()];
+            snap.selected_device = Some(dev.id.clone());
+            snap.active_device = Some(dev);
+            snap.phase = AppPhase::PreviewOnly;
+            snap.telemetry = TelemetrySnapshot {
+                fps: 24.0,
+                bitrate_kbps: 4000,
+                rtt_ms: None,
+                width: 480,
+                height: 1056,
+                actions_executed: 0,
+                frames_received: 96,
+            };
+            snap.activity_log = vec![bundle.t("status.log.localPreview")];
+        }
         "connecting" | "preview_only" | "error_403" | "error_401" | "connected" | "acting"
         | "voice" | "reconnecting" | "landscape" => {
             let mut dev = android_device();
@@ -210,6 +243,9 @@ fn write_ui_preview_fixture_when_requested() {
     let mut scenarios: BTreeMap<String, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
     let names = [
         "signed_out",
+        "signed_out_devices",
+        "signed_out_unauthorized",
+        "signed_out_preview",
         "waiting",
         "idle",
         "devices",

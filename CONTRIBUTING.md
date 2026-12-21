@@ -26,6 +26,8 @@ sudo apt-get install pkg-config libopus-dev libasound2-dev libudev-dev adb
 ```
 
 > **macOS + `--features ios`:** Always set `export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"` so OpenH264's C++ build finds the macOS SDK headers.
+>
+> **macOS troubleshooting (`fatal error: 'TargetConditionals.h' file not found`):** If `ring` or another C dependency fails with this error, check `which cc`. If it resolves to an incomplete toolchain such as `~/Library/Developer/CommandLineTools/usr/bin/cc` instead of `/usr/bin/cc`, build with `CC=/usr/bin/cc CXX=/usr/bin/c++ SDKROOT="$(xcrun --show-sdk-path)"` (for example `CC=/usr/bin/cc CXX=/usr/bin/c++ SDKROOT="$(xcrun --show-sdk-path)" cargo build --all-features`).
 
 ### CLI (`skyphone`)
 

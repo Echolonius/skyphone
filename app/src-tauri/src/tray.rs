@@ -151,7 +151,7 @@ pub fn sync_tray(app: &AppHandle<Wry>, state: &DesktopState) {
             state.i18n.t("status.tray.connect")
         };
         let _ = items.toggle.set_text(toggle_label);
-        let can_connect = snapshot.auth.signed_in && snapshot.devices.iter().any(|d| d.is_online());
+        let can_connect = state.view.can_preview || snapshot.devices.iter().any(|d| d.is_online());
         let _ = items
             .toggle
             .set_enabled(if connected { true } else { can_connect });

@@ -16,6 +16,7 @@ interface ComposerProps {
   state: DesktopState;
   isMac: boolean;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
+  onRequestAuth: () => void;
   onSend: (text: string) => Promise<boolean>;
   onToggleVoice: () => void;
   onSetMic: (mic: string) => void;
@@ -26,6 +27,7 @@ export function Composer({
   state,
   isMac,
   inputRef,
+  onRequestAuth,
   onSend,
   onToggleVoice,
   onSetMic,
@@ -96,37 +98,64 @@ export function Composer({
             id="prompt-input"
             rows={1}
             value={draft}
-            disabled={!composer.can_type || sending}
+            readOnly={composer.auth_required}
+            disabled={!composer.auth_required && (!composer.can_type || sending)}
+            data-auth-required={composer.auth_required || undefined}
             placeholder={composer.placeholder}
             aria-label={composer.placeholder}
             autoComplete="off"
             spellCheck={false}
+            onClick={() => {
+              if (composer.auth_required) onRequestAuth();
+            }}
             onChange={(e) => {
               setDraft(e.target.value);
               resize();
             }}
             onKeyDown={(e) => {
+              if (composer.auth_required) {
+                if (e.key !== "Tab" && !(e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  onRequestAuth();
+                }
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleSubmit(draft);
               }
             }}
-            className="max-h-[112px] min-h-[30px] min-w-0 flex-1 resize-none border-none bg-transparent py-1.5 text-[12.5px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed [user-select:text]"
+            className={cn(
+              "max-h-[112px] min-h-[30px] min-w-0 flex-1 resize-none border-none bg-transparent py-1.5 text-[12.5px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed [user-select:text]",
+              composer.auth_required && "cursor-pointer read-only:cursor-pointer",
+            )}
           />
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 id="send-btn"
                 type="button"
-                disabled={!composer.can_type || !draft.trim() || sending}
-                onClick={() => void handleSubmit(draft)}
-                aria-label={t("composer.send")}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-zinc-900 text-white transition-all duration-150 hover:bg-zinc-800 active:scale-95 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+                disabled={!composer.auth_required && (!composer.can_type || !draft.trim() || sending)}
+                onClick={() => {
+                  if (composer.auth_required) {
+                    onRequestAuth();
+                    return;
+                  }
+                  void handleSubmit(draft);
+                }}
+                aria-label={composer.auth_required ? composer.placeholder : t("composer.send")}
+                className={cn(
+                  "grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-zinc-900 text-white transition-all duration-150 hover:bg-zinc-800 active:scale-95 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white",
+                  composer.auth_required &&
+                    "bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground dark:bg-secondary dark:text-muted-foreground dark:hover:bg-accent dark:hover:text-foreground",
+                )}
               >
                 <ArrowUp className="h-4 w-4" strokeWidth={2} />
               </button>
             </TooltipTrigger>
-            <TooltipContent>{t("composer.send")} (⏎)</TooltipContent>
+            <TooltipContent>
+              {composer.auth_required ? composer.placeholder : `${t("composer.send")} (⏎)`}
+            </TooltipContent>
           </Tooltip>
         </div>
 
@@ -141,12 +170,20 @@ export function Composer({
               <button
                 id="voice-btn"
                 type="button"
-                disabled={composer.voice_disabled}
-                onClick={onToggleVoice}
+                disabled={!composer.auth_required && composer.voice_disabled}
+                data-auth-required={composer.auth_required || undefined}
+                onClick={() => {
+                  if (composer.auth_required) {
+                    onRequestAuth();
+                    return;
+                  }
+                  onToggleVoice();
+                }}
                 aria-pressed={composer.voice_active}
                 aria-label={composer.voice_title}
                 className={cn(
                   "grid h-full w-8 place-items-center transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40",
+                  composer.auth_required && "opacity-50 hover:opacity-100",
                   composer.voice_active && "bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950",
                 )}
               >
@@ -165,8 +202,25 @@ export function Composer({
               <button
                 id="mic-source-btn"
                 type="button"
-                disabled={composer.mic_disabled}
-                className="flex h-full max-w-[160px] items-center gap-1 border-l border-border px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={!composer.auth_required && composer.mic_disabled}
+                data-auth-required={composer.auth_required || undefined}
+                onPointerDownCapture={(e) => {
+                  if (composer.auth_required) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onRequestAuth();
+                  }
+                }}
+                onClickCapture={(e) => {
+                  if (composer.auth_required) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                }}
+                className={cn(
+                  "flex h-full max-w-[160px] items-center gap-1 border-l border-border px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
+                  composer.auth_required && "opacity-50 hover:opacity-100",
+                )}
               >
                 {composer.voice_active && (
                   <span className="flex items-center gap-[2px]" aria-hidden="true">

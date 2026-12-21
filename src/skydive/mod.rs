@@ -148,6 +148,11 @@ pub trait SessionObserver: Send + Sync {
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         None
     }
+    /// Called when a quota-free local preview stream is attached before any Skydive handshake.
+    /// The returned receiver upgrades the open stream to a full remote session when signalled.
+    fn on_local_preview(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        None
+    }
     fn on_telemetry(&self, _telemetry: &SessionTelemetry) {}
     fn on_encoded_frame(&self, _frame: EncodedVideoFrame) {}
     fn on_preview_image(&self, _bytes: &[u8], _is_jpeg: bool) {}
@@ -950,6 +955,213 @@ pub async fn run_nav_action(
     );
     guard.cleanup().await;
     Ok(())
+}
+
+enum LocalPreviewOutcome {
+    Stopped(u64),
+    Upgrade,
+}
+
+/// Streams local scrcpy H.264 frames to the observer without credentials, WebRTC, or Skydive.
+/// Upgrades in place to `run_session_supervisor` only after the observer signals retry.
+pub async fn run_local_preview(mut opts: SessionOptions) -> Result<SessionSummary> {
+    if let Some(obs) = &opts.observer {
+        obs.on_phase(SessionPhase::Connecting);
+    }
+    let info = opts
+        .adb
+        .device_info(&opts.serial, opts.scrcpy.max_long_edge)
+        .await?;
+    let device_name = if info.model.trim().is_empty() || info.model == "unknown" {
+        if info.brand.trim().is_empty() || info.brand == "unknown" {
+            opts.serial.clone()
+        } else {
+            info.brand.clone()
+        }
+    } else {
+        info.model.clone()
+    };
+    let (est_w, est_h) = info
+        .size
+        .effective()
+        .map(|(w, h)| compute_stream_size(w, h, opts.scrcpy.max_long_edge))
+        .unwrap_or((480, 1056));
+    let geometry = opts
+        .shared_geometry
+        .clone()
+        .unwrap_or_else(|| GeometryTracker::new(GeometrySnapshot::passthrough(est_w, est_h)));
+    let physical_size = info.size.effective().unwrap_or((1440, 3168));
+    let rom = opts.adb.rom_family(&opts.serial).await.unwrap_or_else(|_| {
+        crate::adapt::detect_rom_family(&[("ro.product.brand".to_owned(), info.brand.clone())])
+    });
+    let rom_hint = crate::adapt::rom_input_hint_for(rom);
+
+    let shared_video = SharedVideo::new();
+    shared_video.set_observer(opts.observer.clone());
+    let auto_display = opts.scrcpy.display_id.is_none();
+    let mut cfg = opts.scrcpy;
+    cfg.phone_audio = false;
+    cfg.phone_mic = false;
+    let mut codec_policy = CodecPolicy::new(opts.scrcpy.video_codec, opts.codec_fallback);
+    let (mut stream, initial_screen) = open_stream_attached(
+        &opts.adb,
+        &opts.serial,
+        &mut cfg,
+        auto_display,
+        &codec_policy,
+        &geometry,
+        &shared_video,
+        opts.secure_hint,
+        opts.restore_display_sleep,
+    )
+    .await?;
+
+    let creds = loop {
+        let Some(retry) = opts
+            .observer
+            .as_ref()
+            .and_then(|obs| obs.on_local_preview())
+        else {
+            stream.guard.cleanup().await;
+            anyhow::bail!("local preview requires an observer");
+        };
+        match wait_for_local_preview(&opts, &shared_video, &geometry, &cfg, &device_name, retry)
+            .await
+        {
+            Ok(LocalPreviewOutcome::Stopped(frames)) => {
+                stream.guard.cleanup().await;
+                let snap = geometry.load();
+                return Ok(SessionSummary {
+                    session_id: None,
+                    video_width: snap.video_w,
+                    video_height: snap.video_h,
+                    frames_received: frames,
+                    actions_executed: 0,
+                    stop_reason: "stopped".to_owned(),
+                });
+            }
+            Ok(LocalPreviewOutcome::Upgrade) => {
+                if let Some(obs) = &opts.observer {
+                    obs.on_phase(SessionPhase::Connecting);
+                }
+                match ensure_valid_credentials(&opts.auth_file, DEFAULT_TOKEN_URL).await {
+                    Ok(creds) => break creds,
+                    Err(_) => {
+                        if let Some(obs) = &opts.observer {
+                            let _ = obs.on_handshake_failed(&handshake::SkydiveError::Unauthorized);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                stream.guard.cleanup().await;
+                return Err(e);
+            }
+        }
+    };
+
+    let mut reconnect = ReconnectMachine::new(opts.reconnect_policy, opts.max_retries);
+    let mut adaptive = AdaptiveBitrate::new(
+        StreamTier {
+            bitrate: cfg.bitrate,
+            fps: cfg.fps,
+        },
+        opts.adaptive_bitrate,
+    );
+    let result = run_session_supervisor(
+        &mut opts,
+        &creds,
+        &mut stream,
+        &mut cfg,
+        &mut codec_policy,
+        auto_display,
+        &geometry,
+        &shared_video,
+        &rom_hint,
+        initial_screen,
+        &mut reconnect,
+        &mut adaptive,
+        physical_size,
+        &device_name,
+    )
+    .await;
+    stream.guard.cleanup().await;
+    result
+}
+
+async fn wait_for_local_preview(
+    opts: &SessionOptions,
+    shared_video: &SharedVideo,
+    geometry: &GeometryTracker,
+    cfg: &ScrcpyConfig,
+    device_name: &str,
+    retry: tokio::sync::oneshot::Receiver<()>,
+) -> Result<LocalPreviewOutcome> {
+    let mut stop = opts.stop_rx.clone();
+    let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
+    telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    telemetry_tick.tick().await;
+    let mut last_at = Instant::now();
+    let mut last_frames = 0u64;
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            biased;
+            _ = async {
+                match stop.as_mut() {
+                    Some(rx) => {
+                        let _ = rx.wait_for(|s| *s).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                let frames = shared_video.feed.lock().await.frame_count;
+                return Ok(LocalPreviewOutcome::Stopped(frames));
+            }
+            res = &mut retry => {
+                if res.is_ok() {
+                    return Ok(LocalPreviewOutcome::Upgrade);
+                }
+                let frames = shared_video.feed.lock().await.frame_count;
+                return Ok(LocalPreviewOutcome::Stopped(frames));
+            }
+            _ = async {
+                loop {
+                    let changed = shared_video.notify.notified();
+                    if shared_video.is_eof() { break; }
+                    changed.await;
+                }
+            } => {
+                anyhow::bail!("Phone video stream ended. Reconnect your device.");
+            }
+            _ = telemetry_tick.tick() => {
+                let now = Instant::now();
+                let total_frames = shared_video.feed.lock().await.frame_count;
+                let elapsed = now.saturating_duration_since(last_at).as_secs_f64();
+                let fps = if elapsed > 0.05 {
+                    total_frames.saturating_sub(last_frames) as f64 / elapsed
+                } else {
+                    0.0
+                };
+                last_at = now;
+                last_frames = total_frames;
+                if let Some(obs) = &opts.observer {
+                    let snap = geometry.load();
+                    obs.on_telemetry(&SessionTelemetry {
+                        phase: SessionPhase::Connecting,
+                        device_name: device_name.to_owned(),
+                        fps,
+                        bitrate_kbps: cfg.bitrate / 1000,
+                        rtt_ms: None,
+                        width: snap.video_w,
+                        height: snap.video_h,
+                        actions_executed: 0,
+                        frames_received: total_frames,
+                    });
+                }
+            }
+        }
+    }
 }
 
 pub async fn run_session(opts: SessionOptions) -> Result<SessionSummary> {
@@ -2412,6 +2624,76 @@ mod tests {
         let (_tx, rx) = tokio::sync::oneshot::channel();
         video.eof.store(true, Ordering::SeqCst);
         assert!(wait_for_preview_retry(&video, &mut stop, rx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn prelogin_local_preview_upgrades_without_credentials_and_stops_cleanly() {
+        struct TelemetryProbe(Arc<AtomicU64>);
+        impl SessionObserver for TelemetryProbe {
+            fn on_telemetry(&self, _telemetry: &SessionTelemetry) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let video = SharedVideo::new();
+        let geometry = GeometryTracker::new(GeometrySnapshot::passthrough(480, 1056));
+        let ticks = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let mut opts = SessionOptions::for_device(
+            Adb::new(PathBuf::from("/bin/true")),
+            "emulator-5590",
+            ScrcpyConfig::default(),
+            PathBuf::from("/nonexistent/prelogin-auth.json"),
+            "http://127.0.0.1:1",
+        );
+        opts.stop_rx = Some(stop_rx);
+        opts.observer = Some(Arc::new(TelemetryProbe(Arc::clone(&ticks))));
+
+        let (upgrade_tx, upgrade_rx) = tokio::sync::oneshot::channel();
+        let wait = tokio::spawn({
+            let video = Arc::clone(&video);
+            let geometry = Arc::clone(&geometry);
+            async move {
+                wait_for_local_preview(
+                    &opts,
+                    &video,
+                    &geometry,
+                    &opts.scrcpy,
+                    "Pixel 8",
+                    upgrade_rx,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert!(ticks.load(Ordering::SeqCst) >= 1);
+        upgrade_tx.send(()).unwrap();
+        assert!(matches!(
+            wait.await.unwrap().unwrap(),
+            LocalPreviewOutcome::Upgrade
+        ));
+
+        let video = SharedVideo::new();
+        video.feed.lock().await.frame_count = 42;
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let mut opts = SessionOptions::for_device(
+            Adb::new(PathBuf::from("/bin/true")),
+            "emulator-5590",
+            ScrcpyConfig::default(),
+            PathBuf::from("/nonexistent/prelogin-auth.json"),
+            "http://127.0.0.1:1",
+        );
+        opts.stop_rx = Some(stop_rx);
+        let (retry_tx, retry_rx) = tokio::sync::oneshot::channel();
+        stop_tx.send_replace(true);
+        retry_tx.send(()).unwrap();
+        match wait_for_local_preview(&opts, &video, &geometry, &opts.scrcpy, "Pixel 8", retry_rx)
+            .await
+            .unwrap()
+        {
+            LocalPreviewOutcome::Stopped(frames) => assert_eq!(frames, 42),
+            LocalPreviewOutcome::Upgrade => panic!("stop must win over upgrade"),
+        }
     }
 
     #[test]

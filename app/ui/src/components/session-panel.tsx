@@ -5,6 +5,7 @@ import {
   Brain,
   CheckCircle2,
   Clock,
+  Eye,
   Hand,
   Home,
   Keyboard,
@@ -24,13 +25,13 @@ import { NumberTicker } from "@/components/motion/number-ticker";
 import { SpotlightCard } from "@/components/motion/spotlight-card";
 import { Button } from "@/components/ui/button";
 import { translate } from "@/lib/i18n";
-import type { DesktopState } from "@/lib/types";
+import type { DesktopState, NoticeView } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface SessionPanelProps {
   state: DesktopState;
   retrying?: boolean;
-  onRetryPreview: () => void;
+  onPreviewAction: (command: NonNullable<NoticeView["action_command"]>) => void;
 }
 
 function ActionIcon({ kind }: { kind: string | null }) {
@@ -65,7 +66,7 @@ function ActionIcon({ kind }: { kind: string | null }) {
   }
 }
 
-export function SessionPanel({ state, retrying = false, onRetryPreview }: SessionPanelProps) {
+export function SessionPanel({ state, retrying = false, onPreviewAction }: SessionPanelProps) {
   const { session } = state.view;
   const { i18n } = state;
   const t = (key: string) => translate(i18n, key);
@@ -89,7 +90,9 @@ export function SessionPanel({ state, retrying = false, onRetryPreview }: Sessio
         : session.mode === "thinking"
           ? Brain
           : session.mode === "preview"
-            ? RotateCw
+            ? session.preview_variant === "info"
+              ? Eye
+              : RotateCw
             : CheckCircle2;
 
   const formatTime = (ts: number) => {
@@ -112,7 +115,9 @@ export function SessionPanel({ state, retrying = false, onRetryPreview }: Sessio
         id="session-state-card"
         className={cn(
           "shrink-0 rounded-xl border p-3 transition-colors duration-200",
-          session.mode === "reconnecting" || session.mode === "thinking" || session.mode === "preview"
+          session.mode === "reconnecting" ||
+          session.mode === "thinking" ||
+          (session.mode === "preview" && session.preview_variant === "warning")
             ? "border-warning/25 bg-warning-soft"
             : session.mode === "acting" || session.mode === "listening"
               ? "border-zinc-900/25 bg-secondary/60 dark:border-white/20"
@@ -131,22 +136,27 @@ export function SessionPanel({ state, retrying = false, onRetryPreview }: Sessio
             <div className="text-[11px] leading-snug text-muted-foreground">{session.subtitle}</div>
           </div>
         </div>
-        {session.preview_only && (
+        {session.preview_only && session.preview_action_command && (
           <Button
             id="preview-retry-btn"
-            variant="secondary"
+            variant={session.preview_variant === "info" ? "default" : "secondary"}
             size="sm"
             disabled={retrying}
-            onClick={onRetryPreview}
-            className="mt-2.5 w-full bg-card"
+            onClick={() => onPreviewAction(session.preview_action_command!)}
+            className={cn(
+              "mt-2.5 w-full",
+              session.preview_variant === "info" ? "shimmer-button font-semibold" : "bg-card",
+            )}
           >
             {retrying ? (
               <Loader2 className="h-3 w-3 animate-spin" />
+            ) : session.preview_action_command === "start_oauth" ? (
+              <Sparkles className="h-3 w-3" />
             ) : (
               <RotateCw className="h-3 w-3" />
             )}
             <span className="truncate">
-              {retrying ? t("session.previewRetrying") : t("session.previewRetry")}
+              {retrying ? t("session.previewRetrying") : session.preview_action_label}
             </span>
           </Button>
         )}

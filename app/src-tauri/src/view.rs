@@ -80,6 +80,10 @@ pub struct OnboardingView {
     pub device: StepView,
     pub start: StepView,
     pub start_disabled: bool,
+    pub start_action: String,
+    pub start_label: String,
+    pub can_preview: bool,
+    pub preview_label: String,
     pub devices: Vec<DeviceView>,
     pub refreshing: bool,
 }
@@ -122,6 +126,9 @@ pub struct SessionView {
     pub empty_sub: String,
     pub logs: String,
     pub preview_only: bool,
+    pub preview_action_label: Option<String>,
+    pub preview_action_command: Option<String>,
+    pub preview_variant: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +141,7 @@ pub struct QuickPromptView {
 pub struct ComposerView {
     pub can_type: bool,
     pub disabled: bool,
+    pub auth_required: bool,
     pub placeholder: String,
     pub voice_active: bool,
     pub voice_disabled: bool,
@@ -171,6 +179,10 @@ pub struct ViewModel {
     pub is_session: bool,
     pub is_preview_only: bool,
     pub has_active_device: bool,
+    pub can_scan: bool,
+    pub can_preview: bool,
+    pub can_control_remote: bool,
+    pub auth_required: bool,
     pub toolbar: ToolbarView,
     pub notice: Option<NoticeView>,
     pub stage: StageView,
@@ -443,11 +455,33 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
         None
     };
     let (empty_title, empty_sub, show_loader) = match phase {
-        AppPhase::SignedOut => (
-            t.t("stage.empty.signedOut.title"),
-            t.t("stage.empty.signedOut.sub"),
-            false,
-        ),
+        AppPhase::SignedOut => {
+            if let Some(online) = selected_online {
+                (
+                    short_device_name(&online.name),
+                    t.t("stage.empty.signedOut.readySub"),
+                    false,
+                )
+            } else if s.devices.iter().any(|d| d.status == "unauthorized") {
+                (
+                    t.t("errors.unauthorized.title"),
+                    t.t("device.unauthorizedHint"),
+                    false,
+                )
+            } else if !s.devices.is_empty() {
+                (
+                    t.t("device.status.offline"),
+                    t.t("device.offlineHint"),
+                    false,
+                )
+            } else {
+                (
+                    t.t("stage.empty.signedOut.title"),
+                    t.t("stage.empty.signedOut.sub"),
+                    false,
+                )
+            }
+        }
         AppPhase::Idle => (
             t.t("stage.empty.idle.title"),
             t.t("stage.empty.idle.sub"),
@@ -474,7 +508,11 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
                         .unwrap_or_else(|| t.t("status.deviceFallback")),
                 )]),
             ),
-            t.t("stage.empty.connecting.sub"),
+            if signed_in {
+                t.t("stage.empty.connecting.sub")
+            } else {
+                t.t("stage.empty.connecting.previewSub")
+            },
             true,
         ),
         AppPhase::PreviewOnly => (
@@ -530,13 +568,30 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
             t.t("onboarding.step.start.locked"),
         )
     } else if !signed_in {
+        let has_unauth = s.devices.iter().any(|d| d.status == "unauthorized");
+        let (dev_state, start_state, start_desc) = if let Some(online) = selected_online {
+            (
+                "done",
+                "current",
+                t.format(
+                    "onboarding.step.start.previewReady",
+                    &params(&[("name", &short_device_name(&online.name))]),
+                ),
+            )
+        } else if has_unauth {
+            ("warning", "current", t.t("errors.unauthorized.body"))
+        } else if !s.devices.is_empty() {
+            ("warning", "current", t.t("device.offlineHint"))
+        } else {
+            ("current", "current", t.t("onboarding.step.start.noDevice"))
+        };
         (
             t.t("onboarding.signedOut.title"),
             t.t("onboarding.signedOut.sub"),
             "current",
-            "dimmed",
-            "dimmed",
-            t.t("onboarding.step.start.locked"),
+            dev_state,
+            start_state,
+            start_desc,
         )
     } else if let Some(online) = selected_online {
         let is_err = phase == AppPhase::Error;
@@ -638,7 +693,29 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
             title: t.t("onboarding.step.start.title"),
             desc: start_desc,
         },
-        start_disabled: is_connecting || !signed_in || selected_online.is_none() || auth_expired,
+        start_disabled: if signed_in {
+            is_connecting || selected_online.is_none() || auth_expired
+        } else {
+            auth_expired
+        },
+        start_action: if signed_in {
+            "connect_device".to_owned()
+        } else {
+            "start_oauth".to_owned()
+        },
+        start_label: if !signed_in {
+            t.t("onboarding.step.start.signInButton")
+        } else if phase == AppPhase::Error {
+            t.t("onboarding.step.start.retry")
+        } else {
+            t.t("onboarding.step.start.button")
+        },
+        can_preview: s.can_preview(),
+        preview_label: if is_connecting {
+            t.t("onboarding.step.start.connecting")
+        } else {
+            t.t("onboarding.step.start.previewButton")
+        },
         devices: device_views.clone(),
         refreshing: s.refreshing,
     };
@@ -648,7 +725,11 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
         (
             "connecting",
             t.t("session.state.connecting.title"),
-            t.t("session.state.connecting.sub"),
+            if signed_in {
+                t.t("session.state.connecting.sub")
+            } else {
+                t.t("stage.empty.connecting.previewSub")
+            },
         )
     } else if is_reconnecting {
         (
@@ -657,11 +738,19 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
             t.t("session.state.reconnecting.sub"),
         )
     } else if is_preview_only {
-        (
-            "preview",
-            t.t("session.state.preview.title"),
-            t.t("session.state.preview.sub"),
-        )
+        if signed_in {
+            (
+                "preview",
+                t.t("session.state.preview.title"),
+                t.t("session.state.preview.sub"),
+            )
+        } else {
+            (
+                "preview",
+                t.t("session.state.previewSignedOut.title"),
+                t.t("session.state.previewSignedOut.sub"),
+            )
+        }
     } else if phase == AppPhase::Controlling {
         (
             "acting",
@@ -760,6 +849,10 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
     timeline.reverse();
 
     let (empty_title, empty_sub) = match phase {
+        AppPhase::Connecting if !signed_in => (
+            t.t("session.stream.previewSignedOut.title"),
+            t.t("session.stream.previewSignedOut.sub"),
+        ),
         AppPhase::Connecting => (
             t.t("session.stream.waiting.title"),
             t.t("session.stream.waiting.sub"),
@@ -767,6 +860,10 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
         AppPhase::Reconnecting => (
             t.t("session.stream.reconnect.title"),
             t.t("session.stream.reconnect.sub"),
+        ),
+        AppPhase::PreviewOnly if !signed_in => (
+            t.t("session.stream.previewSignedOut.title"),
+            t.t("session.stream.previewSignedOut.sub"),
         ),
         AppPhase::PreviewOnly => (
             t.t("session.stream.preview.title"),
@@ -794,11 +891,29 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
         empty_sub,
         logs,
         preview_only: is_preview_only,
+        preview_action_label: is_preview_only.then(|| {
+            if signed_in {
+                t.t("session.previewRetry")
+            } else {
+                t.t("onboarding.step.account.signIn")
+            }
+        }),
+        preview_action_command: is_preview_only.then(|| {
+            if signed_in {
+                "retry_session"
+            } else {
+                "start_oauth"
+            }
+            .to_owned()
+        }),
+        preview_variant: if signed_in { "warning" } else { "info" }.to_owned(),
     };
 
     // Composer
-    let can_type = matches!(phase, AppPhase::Streaming | AppPhase::Controlling);
-    let placeholder = if voice_active {
+    let can_type = s.can_control_remote();
+    let placeholder = if !signed_in {
+        t.t("composer.placeholder.signedOut")
+    } else if voice_active {
         t.t("composer.placeholder.voice")
     } else if can_type {
         t.t("composer.placeholder.live")
@@ -807,17 +922,22 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
     } else {
         t.t("composer.placeholder.offline")
     };
-    let voice_title = t.format(
-        if voice_active {
-            "composer.voiceOnTitle"
-        } else {
-            "composer.voiceOffTitle"
-        },
-        &params(&[("mic", &mic_label)]),
-    );
+    let voice_title = if !signed_in {
+        t.t("composer.voiceSignInTitle")
+    } else {
+        t.format(
+            if voice_active {
+                "composer.voiceOnTitle"
+            } else {
+                "composer.voiceOffTitle"
+            },
+            &params(&[("mic", &mic_label)]),
+        )
+    };
     let composer = ComposerView {
         can_type,
         disabled: !is_session,
+        auth_required: !signed_in,
         placeholder,
         voice_active,
         voice_disabled: !is_live || is_reconnecting,
@@ -876,6 +996,10 @@ pub fn derive_view(s: &AppSnapshot, t: &LocaleBundle, now_ms: f64) -> ViewModel 
         is_session,
         is_preview_only,
         has_active_device: active.is_some(),
+        can_scan: s.can_scan_devices(),
+        can_preview: s.can_preview(),
+        can_control_remote: s.can_control_remote(),
+        auth_required: !signed_in,
         toolbar,
         notice,
         stage,
@@ -895,6 +1019,16 @@ fn derive_notice(
     plan_label: &str,
 ) -> Option<NoticeView> {
     if s.phase == AppPhase::PreviewOnly {
+        if !signed_in {
+            return Some(NoticeView {
+                key: "preview:signed_out".to_owned(),
+                variant: "info".to_owned(),
+                title: t.t("notice.previewSignedOut.title"),
+                body: t.t("notice.previewSignedOut.body"),
+                action_label: Some(t.t("onboarding.step.account.signIn")),
+                action_command: Some("start_oauth".to_owned()),
+            });
+        }
         let err = s.error.as_ref();
         let title_key = err
             .map(|e| format!("errors.{}.title", e.code))
@@ -967,12 +1101,22 @@ fn derive_notice(
     if is_session {
         return None;
     }
-    if signed_in && s.devices.iter().any(|d| d.status == "unauthorized") {
+    if s.devices.iter().any(|d| d.status == "unauthorized") {
         return Some(NoticeView {
             key: "unauth-device".to_owned(),
             variant: "warning".to_owned(),
             title: t.t("errors.unauthorized.title"),
             body: t.t("errors.unauthorized.body"),
+            action_label: Some(t.t("notice.refresh")),
+            action_command: Some("refresh_devices".to_owned()),
+        });
+    }
+    if !s.devices.is_empty() && !s.devices.iter().any(|d| d.is_online()) {
+        return Some(NoticeView {
+            key: "offline-device".to_owned(),
+            variant: "warning".to_owned(),
+            title: t.t("errors.offline.title"),
+            body: t.t("device.offlineHint"),
             action_label: Some(t.t("notice.refresh")),
             action_command: Some("refresh_devices".to_owned()),
         });
@@ -1029,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn derives_signed_out_onboarding_and_disables_composer() {
+    fn derives_signed_out_onboarding_with_active_scan_and_login_guided_controls() {
         let snap = AppSnapshot {
             phase: AppPhase::SignedOut,
             preferences: Preferences::default(),
@@ -1037,11 +1181,113 @@ mod tests {
         };
         let bundle = LocaleBundle::with_system_locale(Some("en"), None);
         let view = derive_view(&snap, &bundle, 0.0);
+        assert!(view.can_scan);
+        assert!(!view.can_preview);
+        assert!(!view.can_control_remote);
+        assert!(view.auth_required);
         assert_eq!(view.onboarding.account.state, "current");
-        assert_eq!(view.onboarding.device.state, "dimmed");
-        assert!(view.onboarding.start_disabled);
+        assert_eq!(view.onboarding.device.state, "current");
+        assert_eq!(view.onboarding.start_action, "start_oauth");
+        assert!(!view.onboarding.start_disabled);
+        assert!(!view.onboarding.can_preview);
         assert!(!view.composer.can_type);
+        assert!(view.composer.auth_required);
         assert!(!view.composer.stop_visible);
+    }
+
+    #[test]
+    fn signed_out_online_device_allows_local_preview_and_gates_remote_behind_login() {
+        let dev = online_device();
+        let found = AppSnapshot {
+            phase: AppPhase::SignedOut,
+            devices: vec![dev.clone()],
+            selected_device: Some(dev.id.clone()),
+            preferences: Preferences::default(),
+            ..AppSnapshot::default()
+        };
+        let bundle = LocaleBundle::with_system_locale(Some("zh"), None);
+        let view = derive_view(&found, &bundle, 0.0);
+        assert!(view.can_scan);
+        assert!(view.can_preview);
+        assert!(!view.can_control_remote);
+        assert!(view.auth_required);
+        assert_eq!(view.toolbar.device_label, "PHY110");
+        assert_eq!(view.stage.empty_title, "PHY110");
+        assert_eq!(view.onboarding.device.state, "done");
+        assert_eq!(view.onboarding.start.state, "current");
+        assert!(view.onboarding.can_preview);
+        assert_eq!(view.onboarding.start_action, "start_oauth");
+
+        let previewing = AppSnapshot {
+            phase: AppPhase::PreviewOnly,
+            devices: vec![dev.clone()],
+            selected_device: Some(dev.id.clone()),
+            active_device: Some(dev),
+            preferences: Preferences::default(),
+            ..AppSnapshot::default()
+        };
+        let pv = derive_view(&previewing, &bundle, 0.0);
+        assert!(pv.is_session);
+        assert!(pv.is_preview_only);
+        assert!(!pv.can_preview);
+        assert!(!pv.can_control_remote);
+        assert!(pv.auth_required);
+        assert_eq!(pv.session.title, "本地预览中");
+        assert_eq!(pv.session.subtitle, "登录 ChatGPT 后可语音/文字操控");
+        assert_eq!(pv.session.preview_variant, "info");
+        assert_eq!(
+            pv.session.preview_action_command.as_deref(),
+            Some("start_oauth")
+        );
+        assert_eq!(
+            pv.session.preview_action_label.as_deref(),
+            Some("使用 ChatGPT 登录")
+        );
+        let notice = pv.notice.unwrap();
+        assert_eq!(notice.variant, "info");
+        assert_eq!(notice.action_command.as_deref(), Some("start_oauth"));
+        assert!(notice.body.contains("登录 ChatGPT 后可语音/文字操控"));
+        assert!(!pv.composer.can_type);
+        assert!(pv.composer.auth_required);
+        assert!(pv.composer.voice_disabled);
+        assert!(pv.composer.stop_visible);
+    }
+
+    #[test]
+    fn signed_out_unauthorized_and_offline_devices_surface_actionable_notices() {
+        let mut unauth = online_device();
+        unauth.status = "unauthorized".to_owned();
+        let snap = AppSnapshot {
+            phase: AppPhase::SignedOut,
+            devices: vec![unauth.clone()],
+            selected_device: Some(unauth.id.clone()),
+            preferences: Preferences::default(),
+            ..AppSnapshot::default()
+        };
+        let zh = LocaleBundle::with_system_locale(Some("zh"), None);
+        let view = derive_view(&snap, &zh, 0.0);
+        assert!(view.can_scan);
+        assert!(!view.can_preview);
+        assert_eq!(view.onboarding.device.state, "warning");
+        assert_eq!(view.stage.empty_title, "请在手机上允许 USB 调试");
+        let notice = view.notice.expect("unauthorized notice while signed out");
+        assert_eq!(notice.key, "unauth-device");
+        assert_eq!(notice.title, "请在手机上允许 USB 调试");
+        assert_eq!(notice.action_command.as_deref(), Some("refresh_devices"));
+
+        let mut offline = online_device();
+        offline.status = "offline".to_owned();
+        let snap = AppSnapshot {
+            phase: AppPhase::SignedOut,
+            devices: vec![offline.clone()],
+            selected_device: Some(offline.id.clone()),
+            preferences: Preferences::default(),
+            ..AppSnapshot::default()
+        };
+        let view = derive_view(&snap, &zh, 0.0);
+        let notice = view.notice.expect("offline notice while signed out");
+        assert_eq!(notice.key, "offline-device");
+        assert_eq!(notice.action_command.as_deref(), Some("refresh_devices"));
     }
 
     #[test]
@@ -1071,6 +1317,9 @@ mod tests {
         };
         let de = LocaleBundle::with_system_locale(Some("de"), None);
         let thinking = derive_view(&snap, &de, 5_000.0);
+        assert!(thinking.can_control_remote);
+        assert!(thinking.composer.can_type);
+        assert!(!thinking.composer.auth_required);
         assert_eq!(thinking.session.mode, "thinking");
         assert_eq!(thinking.settings.plan_label, "ProMax");
         assert_eq!(thinking.session.metrics.fps.display, "24");
@@ -1121,10 +1370,19 @@ mod tests {
         let view = derive_view(&snap, &bundle, 0.0);
         assert!(view.is_session);
         assert!(view.is_preview_only);
+        assert!(!view.can_control_remote);
+        assert!(!view.auth_required);
         assert!(!view.composer.can_type);
+        assert!(!view.composer.auth_required);
         assert!(view.composer.voice_disabled);
         assert!(view.composer.stop_visible);
+        assert_eq!(view.session.preview_variant, "warning");
+        assert_eq!(
+            view.session.preview_action_command.as_deref(),
+            Some("retry_session")
+        );
         let notice = view.notice.unwrap();
+        assert_eq!(notice.variant, "warning");
         assert_eq!(notice.action_command.as_deref(), Some("retry_session"));
         assert_eq!(notice.action_label.as_deref(), Some("重试远程控制"));
     }

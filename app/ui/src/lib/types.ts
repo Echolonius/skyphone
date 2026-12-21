@@ -131,6 +131,10 @@ export interface ViewModel {
   is_session: boolean;
   is_preview_only: boolean;
   has_active_device: boolean;
+  can_scan: boolean;
+  can_preview: boolean;
+  can_control_remote: boolean;
+  auth_required: boolean;
   toolbar: {
     device_label: string;
     platform: string | null;
@@ -169,6 +173,10 @@ export interface ViewModel {
     device: StepView;
     start: StepView;
     start_disabled: boolean;
+    start_action: "start_oauth" | "connect_device";
+    start_label: string;
+    can_preview: boolean;
+    preview_label: string;
     devices: DeviceView[];
     refreshing: boolean;
   };
@@ -189,10 +197,14 @@ export interface ViewModel {
     empty_sub: string;
     logs: string;
     preview_only: boolean;
+    preview_action_label: string | null;
+    preview_action_command: "start_oauth" | "retry_session" | null;
+    preview_variant: "info" | "warning";
   };
   composer: {
     can_type: boolean;
     disabled: boolean;
+    auth_required: boolean;
     placeholder: string;
     voice_active: boolean;
     voice_disabled: boolean;

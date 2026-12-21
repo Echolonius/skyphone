@@ -11,8 +11,8 @@ use skyphone::i18n::LocaleBundle;
 use skyphone::reconnect::{ConnectionKind, ReconnectPolicy, StreamTier};
 use skyphone::scrcpy::{ensure_server_binary, ScrcpyConfig, VideoCodec};
 use skyphone::skydive::{
-    run_session, ActionLogEntry, EncodedVideoFrame, SessionObserver, SessionOptions, SessionPhase,
-    SessionTelemetry,
+    run_local_preview, run_session, ActionLogEntry, EncodedVideoFrame, SessionObserver,
+    SessionOptions, SessionPhase, SessionTelemetry,
 };
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, watch};
@@ -63,6 +63,7 @@ impl AppController {
             app,
         });
         controller.publish(&initial);
+        controller.start_polling();
         Ok(controller)
     }
 
@@ -121,29 +122,20 @@ impl AppController {
         let Ok(mut poller) = self.poller.try_lock() else {
             return;
         };
-        if crate::SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+        let outcome = poll_core_devices(
+            &self.core,
+            crate::SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst),
+            || poller.poll(),
+        )
+        .await;
+        let Some((auto_target, devices)) = outcome else {
             return;
-        }
-        let should_scan = {
-            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-            core.refresh_auth();
-            let snap = core.snapshot();
-            snap.auth.signed_in || snap.phase.is_session_active()
-        };
-        let devices = if should_scan {
-            poller.poll().await
-        } else {
-            Vec::new()
         };
         let _transition = self.transition.lock().await;
         if crate::SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let (auto_target, snap) = {
-            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-            let target = core.apply_devices(devices.clone());
-            (target, core.snapshot())
-        };
+        let snap = self.snapshot();
         let active_missing = snap.active_device.and_then(|active| {
             (!devices.iter().any(|d| d.id == active.id && d.is_online())).then_some(active)
         });
@@ -279,6 +271,9 @@ impl AppController {
             .is_some_and(|d| d.id == device.id)
         {
             if current.phase == AppPhase::PreviewOnly {
+                if !current.auth.signed_in {
+                    return Err(AppError::new("auth_required"));
+                }
                 if let Some(tx) = self.retry.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     tx.send(()).map_err(|_| AppError::new("preview_ended"))?;
                 }
@@ -342,9 +337,14 @@ impl AppController {
             controller: Arc::clone(self),
             mailbox,
         });
-        let (auth_file, prefs) = {
+        let (auth_file, prefs, signed_in) = {
             let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-            (core.auth_file().to_path_buf(), core.snapshot().preferences)
+            let snap = core.snapshot();
+            (
+                core.auth_file().to_path_buf(),
+                snap.preferences,
+                snap.auth.signed_in,
+            )
         };
         let sd_url = std::env::var("SKYPHONE_SD_URL")
             .ok()
@@ -356,11 +356,15 @@ impl AppController {
             "macos".to_owned()
         };
         let speed = SpeedTier::parse_opt(&prefs.speed).unwrap_or_default();
-        let mic = match resolve_device_mic(&prefs, &device) {
-            Ok(m) => m,
-            Err(e) => {
-                tracing::warn!("{e}");
-                MicSource::Computer
+        let mic = if !signed_in {
+            MicSource::Computer
+        } else {
+            match resolve_device_mic(&prefs, &device) {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!("{e}");
+                    MicSource::Computer
+                }
             }
         };
 
@@ -391,7 +395,11 @@ impl AppController {
                 opts.stop_rx = Some(stop_rx);
                 opts.voice_rx = Some(voice_rx);
                 opts.observer = Some(observer);
-                skyphone::ios::session::run_ios_session(opts).await?;
+                if signed_in {
+                    skyphone::ios::session::run_ios_session(opts).await?;
+                } else {
+                    skyphone::ios::session::run_local_ios_preview(opts).await?;
+                }
                 return Ok(());
             }
             #[cfg(not(target_os = "macos"))]
@@ -410,7 +418,7 @@ impl AppController {
             display_id: None,
             video_codec: VideoCodec::H264,
             phone_audio: false,
-            phone_mic: mic == MicSource::Phone,
+            phone_mic: signed_in && mic == MicSource::Phone,
         };
         let mut opts =
             SessionOptions::for_device(adb, device.id.clone(), scrcpy, auth_file, sd_url);
@@ -430,7 +438,11 @@ impl AppController {
         opts.stop_rx = Some(stop_rx);
         opts.voice_rx = Some(voice_rx);
         opts.observer = Some(observer);
-        run_session(opts).await?;
+        if signed_in {
+            run_session(opts).await?;
+        } else {
+            run_local_preview(opts).await?;
+        }
         Ok(())
     }
 
@@ -456,7 +468,11 @@ impl AppController {
     }
 
     pub async fn send_instruction(&self, text: String) -> Result<(), AppError> {
-        if self.snapshot().phase == AppPhase::PreviewOnly {
+        let snap = self.snapshot();
+        if !snap.auth.signed_in {
+            return Err(AppError::new("auth_required"));
+        }
+        if snap.phase == AppPhase::PreviewOnly {
             return Err(AppError::new("remote_unavailable"));
         }
         let trimmed = text.trim();
@@ -477,7 +493,11 @@ impl AppController {
     }
 
     pub async fn set_voice(&self, enabled: bool) -> Result<(), AppError> {
-        if enabled && self.snapshot().phase == AppPhase::PreviewOnly {
+        let snap = self.snapshot();
+        if enabled && !snap.auth.signed_in {
+            return Err(AppError::new("auth_required"));
+        }
+        if enabled && snap.phase == AppPhase::PreviewOnly {
             return Err(AppError::new("remote_unavailable"));
         }
         let guard = self.session.lock().await;
@@ -489,8 +509,23 @@ impl AppController {
         Ok(())
     }
 
-    pub fn select_device(&self, id: Option<String>) {
-        self.update(|core| core.select_device(id));
+    pub async fn select_device(self: &Arc<Self>, id: Option<String>) {
+        let target = {
+            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            core.select_device(id.clone());
+            explicit_preview_target(&core.snapshot(), id.as_deref())
+        };
+        self.publish(&self.desktop_state());
+        if let Some(dev) = target {
+            let _transition = self.transition.lock().await;
+            let current = self.snapshot();
+            if !current.auth.signed_in
+                && !current.phase.is_session_active()
+                && current.selected_device.as_deref() == Some(dev.id.as_str())
+            {
+                let _ = self.start_device(dev).await;
+            }
+        }
     }
 
     pub async fn update_preferences(
@@ -587,6 +622,28 @@ impl SessionObserver for DesktopObserver {
         Some(rx)
     }
 
+    fn on_local_preview(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self
+            .controller
+            .retry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        self.controller.update(|core| core.enter_local_preview());
+        if self.controller.snapshot().auth.signed_in {
+            if let Some(tx) = self
+                .controller
+                .retry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = tx.send(());
+            }
+        }
+        Some(rx)
+    }
+
     fn on_phase(&self, phase: SessionPhase) {
         self.controller.update(|core| core.on_session_phase(phase));
     }
@@ -606,6 +663,55 @@ impl SessionObserver for DesktopObserver {
     fn on_action(&self, action: &ActionLogEntry) {
         self.controller.update(|core| core.on_action(action));
     }
+}
+
+pub fn should_scan_devices(shutting_down: bool) -> bool {
+    !shutting_down
+}
+
+/// Selecting an online device while signed out starts local preview only for that exact device.
+/// A stale selection (e.g. an emulator that just shut down) must never fall back to another phone.
+pub(crate) fn explicit_preview_target(
+    snap: &AppSnapshot,
+    id: Option<&str>,
+) -> Option<DeviceSummary> {
+    if snap.auth.signed_in || snap.phase.is_session_active() {
+        return None;
+    }
+    let want = id?;
+    snap.devices
+        .iter()
+        .find(|d| d.id == want && d.is_online())
+        .cloned()
+}
+
+pub(crate) async fn poll_core_devices<F, Fut>(
+    core: &Mutex<AppCore>,
+    shutting_down: bool,
+    poll: F,
+) -> Option<(Option<DeviceSummary>, Vec<DeviceSummary>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Vec<DeviceSummary>>,
+{
+    if !should_scan_devices(shutting_down) {
+        return None;
+    }
+    let can_scan = {
+        let mut core = core.lock().unwrap_or_else(|e| e.into_inner());
+        core.refresh_auth();
+        core.snapshot().can_scan_devices()
+    };
+    if !can_scan {
+        return None;
+    }
+    let devices = poll().await;
+    if !should_scan_devices(shutting_down) {
+        return None;
+    }
+    let mut core = core.lock().unwrap_or_else(|e| e.into_inner());
+    let auto_target = core.apply_devices(devices.clone());
+    Some((auto_target, devices))
 }
 
 pub fn resolve_device_mic(
@@ -676,5 +782,152 @@ mod tests {
         );
         let err = resolve_device_mic(&prefs, &ios).unwrap_err();
         assert_eq!(err.code, "ios_phone_mic");
+    }
+
+    fn test_core(auth_file: std::path::PathBuf) -> AppCore {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.keep().join("config.json");
+        AppCore::with_config_path(auth_file, cfg)
+    }
+
+    fn emulator_device() -> DeviceSummary {
+        DeviceSummary {
+            id: "emulator-5590".to_owned(),
+            platform: "android".to_owned(),
+            name: "sdk_gphone64_arm64".to_owned(),
+            detail: "Android 15 · Emulator".to_owned(),
+            os_version: Some("15".to_owned()),
+            is_simulator: true,
+            width: 480,
+            height: 1056,
+            status: "online".to_owned(),
+            connection: "emulator".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn signed_out_polling_and_manual_refresh_scan_devices_until_shutdown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert!(should_scan_devices(false));
+        assert!(!should_scan_devices(true));
+
+        let core = Mutex::new(test_core(std::path::PathBuf::from(
+            "/nonexistent/auth.json",
+        )));
+        assert!(!core.lock().unwrap().snapshot().auth.signed_in);
+
+        let calls = AtomicUsize::new(0);
+        let dev = emulator_device();
+
+        // Background poll while signed out must invoke the poller and surface devices.
+        let (auto_target, devices) = poll_core_devices(&core, false, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            vec![dev.clone()]
+        })
+        .await
+        .expect("signed-out poll should scan");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            auto_target.as_ref().map(|d| d.id.as_str()),
+            Some("emulator-5590")
+        );
+        {
+            let mut guard = core.lock().unwrap();
+            guard.begin_connect(&dev).unwrap();
+            guard.enter_local_preview();
+        }
+
+        // Manual refresh while signed out also scans, preserves local preview, and toggles refreshing.
+        core.lock().unwrap().set_refreshing(true);
+        assert!(core.lock().unwrap().snapshot().refreshing);
+        let mut multi = vec![
+            emulator_device(),
+            DeviceSummary {
+                id: "usb-unauth".to_owned(),
+                status: "unauthorized".to_owned(),
+                ..DeviceSummary::default()
+            },
+        ];
+        let (auto_target, devices) = poll_core_devices(&core, false, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            multi.clone()
+        })
+        .await
+        .expect("manual refresh should scan while signed out");
+        core.lock().unwrap().set_refreshing(false);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(devices.len(), 2);
+        assert!(auto_target.is_none());
+        let snap = core.lock().unwrap().snapshot();
+        assert!(!snap.refreshing);
+        assert_eq!(snap.phase, AppPhase::PreviewOnly);
+        assert!(!snap.can_preview());
+        assert!(!snap.can_control_remote());
+
+        // Shutdown stops further scans.
+        assert!(poll_core_devices(&core, true, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        })
+        .await
+        .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        multi.clear();
+    }
+
+    #[tokio::test]
+    async fn signed_in_polling_preserves_existing_autoconnect_behavior() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_file = dir.path().join("auth.json");
+        skyphone::auth::save_credentials(
+            &auth_file,
+            &skyphone::auth::AuthCredentials {
+                access_token: "token".to_owned(),
+                refresh_token: Some("refresh".to_owned()),
+                account_id: "acct-1".to_owned(),
+                expires_at: skyphone::auth::now_unix_secs() + 3600,
+                plan_type: Some("pro".to_owned()),
+                email: Some("user@example.com".to_owned()),
+            },
+        )
+        .unwrap();
+        let core = Mutex::new(test_core(auth_file));
+        let (auto_target, _) =
+            poll_core_devices(&core, false, || async { vec![emulator_device()] })
+                .await
+                .expect("signed-in poll");
+        assert_eq!(auto_target.map(|d| d.id), Some("emulator-5590".to_owned()));
+        let snap = core.lock().unwrap().snapshot();
+        assert!(snap.auth.signed_in);
+        assert_eq!(snap.phase, AppPhase::DeviceFound);
+        assert!(snap.can_preview());
+    }
+
+    #[test]
+    fn signed_out_select_device_previews_only_exact_online_id_never_stale_fallback() {
+        let mut core = test_core(std::path::PathBuf::from("/nonexistent/auth.json"));
+        let phone = DeviceSummary {
+            id: "cd198c0".to_owned(),
+            platform: "android".to_owned(),
+            name: "PHY110".to_owned(),
+            status: "online".to_owned(),
+            ..DeviceSummary::default()
+        };
+        let emu = emulator_device();
+        core.apply_devices(vec![phone.clone(), emu.clone()]);
+        let snap = core.snapshot();
+        assert_eq!(snap.selected_device.as_deref(), Some("cd198c0"));
+        assert_eq!(
+            explicit_preview_target(&snap, Some("emulator-5590")).map(|d| d.id),
+            Some("emulator-5590".to_owned())
+        );
+        // If the emulator vanished in a poll before the click arrived, never preview cd198c0.
+        core.apply_devices(vec![phone]);
+        let stale = core.snapshot();
+        assert_eq!(stale.selected_device.as_deref(), Some("cd198c0"));
+        assert!(explicit_preview_target(&stale, Some("emulator-5590")).is_none());
     }
 }

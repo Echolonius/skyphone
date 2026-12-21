@@ -375,6 +375,156 @@ pub async fn dry_run_ios(opts: &IosSessionOptions, duration_secs: f64) -> Result
     })
 }
 
+enum IosPreviewOutcome {
+    Stopped,
+    Upgrade,
+}
+
+/// Streams local iOS preview frames to the observer without credentials or Skydive.
+/// Upgrades in place to `run_ios_bridge` only after the observer signals retry.
+pub async fn run_local_ios_preview(mut opts: IosSessionOptions) -> Result<IosSessionSummary> {
+    if let Some(obs) = &opts.observer {
+        obs.on_phase(crate::skydive::SessionPhase::Connecting);
+    }
+    let wda = WdaClient::new(&opts.wda_url, opts.mjpeg_url.clone()).with_video_tuning(opts.fps, 40);
+    let screen_geo = probe_screen_geometry(&wda, &opts.udid, opts.is_simulator).await?;
+    let (vw, vh) = screen_geo.stream_size(opts.max_long_edge);
+    let geometry = GeometryTracker::new(GeometrySnapshot::passthrough(vw, vh));
+    let shared = IosSharedVideo::new();
+    let metrics = Arc::new(Mutex::new(IosStreamMetrics::default()));
+    let screen = Arc::new(Mutex::new(screen_geo));
+    let source = IosFrameSource::new(&opts.udid, opts.is_simulator, wda.clone(), opts.fps);
+    let pipeline = spawn_ios_video_pipeline(
+        Arc::clone(&shared),
+        Arc::clone(&geometry),
+        Arc::clone(&screen),
+        source,
+        wda.clone(),
+        opts.max_long_edge,
+        opts.fps,
+        opts.bitrate,
+        Arc::clone(&metrics),
+        opts.observer.clone(),
+        opts.stop_rx.clone(),
+    );
+
+    let creds = loop {
+        let Some(retry) = opts
+            .observer
+            .as_ref()
+            .and_then(|obs| obs.on_local_preview())
+        else {
+            shared.stop.store(true, Ordering::SeqCst);
+            pipeline.abort();
+            anyhow::bail!("local preview requires an observer");
+        };
+        match wait_for_ios_local_preview(&opts, &metrics, vw, vh, retry).await {
+            Ok(IosPreviewOutcome::Stopped) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                pipeline.abort();
+                let m = metrics.lock().await.clone();
+                return Ok(IosSessionSummary {
+                    base: SessionSummary {
+                        session_id: None,
+                        video_width: vw,
+                        video_height: vh,
+                        frames_received: m.frames_captured,
+                        actions_executed: 0,
+                        stop_reason: "stopped".to_owned(),
+                    },
+                    metrics: m,
+                });
+            }
+            Ok(IosPreviewOutcome::Upgrade) => {
+                if let Some(obs) = &opts.observer {
+                    obs.on_phase(crate::skydive::SessionPhase::Connecting);
+                }
+                match ensure_valid_credentials(&opts.auth_file, DEFAULT_TOKEN_URL).await {
+                    Ok(creds) => break creds,
+                    Err(_) => {
+                        if let Some(obs) = &opts.observer {
+                            let _ = obs.on_handshake_failed(
+                                &crate::skydive::handshake::SkydiveError::Unauthorized,
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                pipeline.abort();
+                return Err(e);
+            }
+        }
+    };
+
+    let result = run_ios_bridge(
+        &mut opts, &creds, &wda, &geometry, &screen, &shared, &metrics,
+    )
+    .await;
+    shared.stop.store(true, Ordering::SeqCst);
+    pipeline.abort();
+
+    let mut summary = result?;
+    summary.metrics = metrics.lock().await.clone();
+    summary.base.frames_received = summary.metrics.frames_encoded;
+    Ok(summary)
+}
+
+async fn wait_for_ios_local_preview(
+    opts: &IosSessionOptions,
+    metrics: &Arc<Mutex<IosStreamMetrics>>,
+    width: u32,
+    height: u32,
+    retry: tokio::sync::oneshot::Receiver<()>,
+) -> Result<IosPreviewOutcome> {
+    let mut stop = opts.stop_rx.clone();
+    let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
+    telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    telemetry_tick.tick().await;
+    let started = Instant::now();
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            biased;
+            _ = async {
+                match stop.as_mut() {
+                    Some(rx) => {
+                        let _ = rx.wait_for(|s| *s).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                return Ok(IosPreviewOutcome::Stopped);
+            }
+            res = &mut retry => {
+                return if res.is_ok() {
+                    Ok(IosPreviewOutcome::Upgrade)
+                } else {
+                    Ok(IosPreviewOutcome::Stopped)
+                };
+            }
+            _ = telemetry_tick.tick() => {
+                if let Some(obs) = &opts.observer {
+                    let frames = metrics.lock().await.frames_captured;
+                    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                    obs.on_telemetry(&crate::skydive::SessionTelemetry {
+                        phase: crate::skydive::SessionPhase::Connecting,
+                        device_name: opts.device_name.clone(),
+                        fps: frames as f64 / elapsed,
+                        bitrate_kbps: opts.bitrate / 1000,
+                        rtt_ms: None,
+                        width,
+                        height,
+                        actions_executed: 0,
+                        frames_received: frames,
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// Runs a full Skydive WebRTC + `skydive_v1` DataChannel session against an iOS simulator or iPhone.
 pub async fn run_ios_session(mut opts: IosSessionOptions) -> Result<IosSessionSummary> {
     if let Some(obs) = &opts.observer {

@@ -62,8 +62,9 @@
     },
     "empty": {
       "signedOut": {
-        "title": "Inicia sesión para empezar",
-        "sub": "La pantalla de tu teléfono aparecerá aquí"
+        "title": "Conecta un teléfono para previsualizar",
+        "sub": "Vista previa local sin iniciar sesión, o inicia sesión para controlar por voz y texto",
+        "readySub": "Vista previa local o inicia sesión para controlar"
       },
       "idle": {
         "title": "Esperando un teléfono",
@@ -76,7 +77,8 @@
       "connecting": {
         "title": "Conectando a {name}…",
         "sub": "Iniciando puente de vídeo y sesión de Skydive",
-        "loader": "Iniciando transmisión…"
+        "loader": "Iniciando transmisión…",
+        "previewSub": "Iniciando vista previa de vídeo local…"
       },
       "preview": {
         "title": "Esperando vídeo",
@@ -93,7 +95,7 @@
   "onboarding": {
     "signedOut": {
       "title": "Habla con tu teléfono.",
-      "sub": "Tres pasos rápidos para delegar toques, deslizamientos y escritura."
+      "sub": "Previsualiza tu pantalla localmente ahora, o inicia sesión para delegar toques, deslizamientos y escritura."
     },
     "idle": {
       "title": "Conecta tu teléfono.",
@@ -111,7 +113,7 @@
       "account": {
         "signedOut": {
           "title": "Iniciar sesión en ChatGPT",
-          "desc": "Usa tu cuenta de ChatGPT existente con Skydive."
+          "desc": "Solo el control por voz y texto requiere iniciar sesión. La vista previa local no consume cuota."
         },
         "signedIn": {
           "title": "Sesión iniciada en ChatGPT",
@@ -140,7 +142,10 @@
         "auto": "Se conecta automáticamente al enchufar un solo teléfono.",
         "button": "Iniciar sesión",
         "retry": "Reintentar conexión",
-        "connecting": "Conectando…"
+        "connecting": "Conectando…",
+        "previewReady": "{name} está en línea. Previsualiza localmente o inicia sesión para controlar.",
+        "previewButton": "Vista previa de pantalla",
+        "signInButton": "Iniciar sesión para empezar"
       }
     }
   },
@@ -173,6 +178,10 @@
       "preview": {
         "title": "Vista previa local",
         "sub": "Puedes ver tu teléfono. El control por voz y texto no está disponible."
+      },
+      "previewSignedOut": {
+        "title": "Vista previa local activa",
+        "sub": "Inicia sesión en ChatGPT para controlar por voz y texto"
       }
     },
     "previewRetry": "Reintentar control remoto",
@@ -206,6 +215,10 @@
       "preview": {
         "title": "Vista previa local activa",
         "sub": "Las acciones se reanudan cuando se reconecta el control remoto."
+      },
+      "previewSignedOut": {
+        "title": "La vista previa local no consume cuota",
+        "sub": "Inicia sesión en ChatGPT para enviar instrucciones por voz o texto."
       }
     },
     "action": {
@@ -238,7 +251,8 @@
       "live": "Dile a tu teléfono qué hacer…",
       "voice": "Escuchando… o escribe una instrucción…",
       "offline": "Conecta un teléfono para enviar instrucciones…",
-      "preview": "Solo vista previa local"
+      "preview": "Solo vista previa local",
+      "signedOut": "Inicia sesión en ChatGPT para controlar por voz y texto…"
     },
     "send": "Enviar instrucción",
     "stop": "Detener",
@@ -273,7 +287,8 @@
       "newline": "Nueva línea",
       "focus": "Enfocar entrada",
       "settings": "Ajustes"
-    }
+    },
+    "voiceSignInTitle": "Inicia sesión en ChatGPT para usar el control por voz"
   },
   "settings": {
     "title": "Ajustes",
@@ -334,7 +349,11 @@
     "retry": "Reconectar",
     "switchAccount": "Cambiar cuenta",
     "signInAgain": "Iniciar sesión de nuevo",
-    "refresh": "Actualizar"
+    "refresh": "Actualizar",
+    "previewSignedOut": {
+      "title": "Vista previa local activa",
+      "body": "Inicia sesión en ChatGPT para controlar por voz o texto. La vista previa local no consume cuota de tu cuenta."
+    }
   },
   "errors": {
     "auth_required": "Inicia sesión con ChatGPT primero.",
@@ -411,6 +430,10 @@
     "generic": {
       "title": "No se pudo iniciar la sesión",
       "body": "Algo salió mal. Intenta reconectar tu dispositivo."
+    },
+    "offline": {
+      "title": "El dispositivo está sin conexión",
+      "body": "Vuelve a conectar el cable o activa la pantalla del dispositivo y actualiza."
     }
   },
   "status": {
@@ -439,7 +462,8 @@
       "streamInterrupted": "Transmisión interrumpida · reconectando…",
       "streamRestored": "Transmisión restaurada",
       "streamConnected": "Transmisión en vivo conectada",
-      "previewOnly": "Solo vista previa local · {reason}"
+      "previewOnly": "Solo vista previa local · {reason}",
+      "localPreview": "Vista previa local conectada · inicia sesión para controlar"
     },
     "tray": {
       "show": "Mostrar skyphone",

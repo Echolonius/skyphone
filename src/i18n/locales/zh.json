@@ -62,8 +62,9 @@
     },
     "empty": {
       "signedOut": {
-        "title": "登录后开始",
-        "sub": "手机屏幕将实时显示在这里"
+        "title": "连接手机即可预览",
+        "sub": "无需登录即可本地预览画面，登录后可语音/文字操控",
+        "readySub": "可开启本地预览，登录后可语音/文字操控"
       },
       "idle": {
         "title": "等待手机接入",
@@ -76,6 +77,7 @@
       "connecting": {
         "title": "正在连接 {name}…",
         "sub": "正在启动视频桥接与 Skydive 会话",
+        "previewSub": "正在启动本地画面预览…",
         "loader": "正在建立画面…"
       },
       "preview": {
@@ -93,7 +95,7 @@
   "onboarding": {
     "signedOut": {
       "title": "用一句话操控手机。",
-      "sub": "只需三步，把点击、滑动和输入交给 Skydive。"
+      "sub": "无需登录即可本地预览画面；登录后即可用语音或文字操控。"
     },
     "idle": {
       "title": "连接你的手机。",
@@ -111,7 +113,7 @@
       "account": {
         "signedOut": {
           "title": "登录 ChatGPT 账号",
-          "desc": "使用你现有的 ChatGPT 账号连接 Skydive。"
+          "desc": "仅远程操控需要登录，本地预览免费且不消耗额度。"
         },
         "signedIn": {
           "title": "已登录 ChatGPT",
@@ -137,8 +139,11 @@
         "locked": "完成登录并连接手机后即可开始。",
         "noDevice": "正在等待在线手机…",
         "ready": "已准备好连接 {name}。",
+        "previewReady": "{name} 已在线，可本地预览或登录后远程操控。",
         "auto": "接入单台手机时会自动连接。",
         "button": "开始会话",
+        "previewButton": "本地预览画面",
+        "signInButton": "登录后开始会话",
         "retry": "重新连接",
         "connecting": "连接中…"
       }
@@ -173,6 +178,10 @@
       "preview": {
         "title": "本地预览",
         "sub": "你可以查看手机画面，语音与文字控制暂不可用。"
+      },
+      "previewSignedOut": {
+        "title": "本地预览中",
+        "sub": "登录 ChatGPT 后可语音/文字操控"
       }
     },
     "previewRetry": "重试远程控制",
@@ -206,6 +215,10 @@
       "preview": {
         "title": "本地预览进行中",
         "sub": "恢复远程控制后即可在此查看操作记录。"
+      },
+      "previewSignedOut": {
+        "title": "本地预览不消耗账号额度",
+        "sub": "登录 ChatGPT 后即可发送语音或文字指令。"
       }
     },
     "action": {
@@ -238,7 +251,8 @@
       "live": "告诉手机要做什么…",
       "voice": "正在聆听… 也可以直接输入…",
       "offline": "连接手机后即可发送指令…",
-      "preview": "仅本地预览模式"
+      "preview": "仅本地预览模式",
+      "signedOut": "登录 ChatGPT 后可语音/文字操控手机…"
     },
     "send": "发送指令",
     "stop": "停止",
@@ -250,6 +264,7 @@
     },
     "voiceOnTitle": "{mic} · 点击关闭语音",
     "voiceOffTitle": "{mic} · 点击开启语音控制",
+    "voiceSignInTitle": "登录 ChatGPT 后使用语音操控",
     "quick": {
       "wechat": {
         "label": "打开微信",
@@ -331,6 +346,10 @@
       "title": "仅本地预览",
       "body": "远程控制暂不可用，你可以继续查看画面或重试。"
     },
+    "previewSignedOut": {
+      "title": "本地预览中",
+      "body": "登录 ChatGPT 后可语音/文字操控，本地预览不消耗账号额度。"
+    },
     "retry": "重新连接",
     "switchAccount": "切换账号",
     "signInAgain": "重新登录",
@@ -373,6 +392,10 @@
     "unauthorized": {
       "title": "请在手机上允许 USB 调试",
       "body": "解锁 Android 手机，在弹窗中点按「允许」，然后刷新设备。"
+    },
+    "offline": {
+      "title": "设备已离线",
+      "body": "请重新连接数据线或唤醒设备，然后刷新设备。"
     },
     "adb_missing": {
       "title": "未找到 Android 调试工具（adb）",
@@ -439,7 +462,8 @@
       "streamInterrupted": "画面中断 · 正在重连…",
       "streamRestored": "画面已恢复",
       "streamConnected": "实时画面已连接",
-      "previewOnly": "仅本地预览 · {reason}"
+      "previewOnly": "仅本地预览 · {reason}",
+      "localPreview": "本地预览已连接 · 登录后可操控"
     },
     "tray": {
       "show": "显示 skyphone",

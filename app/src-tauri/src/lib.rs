@@ -148,8 +148,12 @@ async fn set_voice(
 }
 
 #[tauri::command]
-fn select_device(device_id: Option<String>, ctrl: tauri::State<'_, Arc<AppController>>) {
-    ctrl.select_device(device_id);
+async fn select_device(
+    device_id: Option<String>,
+    ctrl: tauri::State<'_, Arc<AppController>>,
+) -> Result<(), AppError> {
+    Arc::clone(&ctrl).select_device(device_id).await;
+    Ok(())
 }
 
 #[tauri::command]

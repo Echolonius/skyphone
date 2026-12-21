@@ -62,8 +62,9 @@
     },
     "empty": {
       "signedOut": {
-        "title": "Connectez-vous pour commencer",
-        "sub": "L’écran de votre téléphone apparaîtra ici"
+        "title": "Connectez un téléphone pour l’aperçu",
+        "sub": "Aperçu local sans connexion, ou connectez-vous pour le contrôle vocal et texte",
+        "readySub": "Aperçu local ou connectez-vous pour contrôler"
       },
       "idle": {
         "title": "En attente d’un téléphone",
@@ -76,7 +77,8 @@
       "connecting": {
         "title": "Connexion à {name}…",
         "sub": "Démarrage du pont vidéo et de la session Skydive",
-        "loader": "Démarrage du flux…"
+        "loader": "Démarrage du flux…",
+        "previewSub": "Démarrage de l’aperçu vidéo local…"
       },
       "preview": {
         "title": "En attente de la vidéo",
@@ -93,7 +95,7 @@
   "onboarding": {
     "signedOut": {
       "title": "Parlez à votre téléphone.",
-      "sub": "Trois étapes rapides pour confier touchers, balayages et saisie à Skydive."
+      "sub": "Prévisualisez votre écran localement dès maintenant, ou connectez-vous pour confier touchers, balayages et saisie."
     },
     "idle": {
       "title": "Branchez votre téléphone.",
@@ -111,7 +113,7 @@
       "account": {
         "signedOut": {
           "title": "Se connecter à ChatGPT",
-          "desc": "Utilise votre compte ChatGPT existant avec Skydive."
+          "desc": "Seuls le contrôle vocal et texte nécessitent une connexion. L’aperçu local ne consomme aucun quota."
         },
         "signedIn": {
           "title": "Connecté à ChatGPT",
@@ -140,7 +142,10 @@
         "auto": "Se connecte automatiquement lorsqu’un seul téléphone est branché.",
         "button": "Démarrer la session",
         "retry": "Réessayer la connexion",
-        "connecting": "Connexion…"
+        "connecting": "Connexion…",
+        "previewReady": "{name} est en ligne. Prévisualisez localement ou connectez-vous pour contrôler.",
+        "previewButton": "Aperçu de l’écran",
+        "signInButton": "Se connecter pour démarrer"
       }
     }
   },
@@ -173,6 +178,10 @@
       "preview": {
         "title": "Aperçu local",
         "sub": "Vous pouvez voir votre téléphone. Le contrôle vocal et texte est indisponible."
+      },
+      "previewSignedOut": {
+        "title": "Aperçu local actif",
+        "sub": "Connectez-vous à ChatGPT pour le contrôle vocal et texte"
       }
     },
     "previewRetry": "Réessayer le contrôle à distance",
@@ -206,6 +215,10 @@
       "preview": {
         "title": "Aperçu local actif",
         "sub": "Les actions reprendront dès la reconnexion du contrôle à distance."
+      },
+      "previewSignedOut": {
+        "title": "L’aperçu local ne consomme aucun quota",
+        "sub": "Connectez-vous à ChatGPT pour envoyer des instructions vocales ou texte."
       }
     },
     "action": {
@@ -238,7 +251,8 @@
       "live": "Dites à votre téléphone quoi faire…",
       "voice": "À l’écoute… ou saisissez une instruction…",
       "offline": "Connectez un téléphone pour envoyer des instructions…",
-      "preview": "Aperçu local uniquement"
+      "preview": "Aperçu local uniquement",
+      "signedOut": "Connectez-vous à ChatGPT pour le contrôle vocal et texte…"
     },
     "send": "Envoyer l’instruction",
     "stop": "Arrêter",
@@ -273,7 +287,8 @@
       "newline": "Nouvelle ligne",
       "focus": "Activer la saisie",
       "settings": "Réglages"
-    }
+    },
+    "voiceSignInTitle": "Connectez-vous à ChatGPT pour utiliser le contrôle vocal"
   },
   "settings": {
     "title": "Réglages",
@@ -334,7 +349,11 @@
     "retry": "Reconnecter",
     "switchAccount": "Changer de compte",
     "signInAgain": "Se reconnecter",
-    "refresh": "Actualiser"
+    "refresh": "Actualiser",
+    "previewSignedOut": {
+      "title": "Aperçu local actif",
+      "body": "Connectez-vous à ChatGPT pour contrôler par la voix ou le texte. L’aperçu local ne consomme aucun quota."
+    }
   },
   "errors": {
     "auth_required": "Connectez-vous d’abord avec ChatGPT.",
@@ -411,6 +430,10 @@
     "generic": {
       "title": "Impossible de démarrer la session",
       "body": "Une erreur est survenue. Essayez de reconnecter votre appareil."
+    },
+    "offline": {
+      "title": "Appareil hors ligne",
+      "body": "Rebranchez le câble ou réveillez l’appareil, puis actualisez."
     }
   },
   "status": {
@@ -439,7 +462,8 @@
       "streamInterrupted": "Flux interrompu · reconnexion…",
       "streamRestored": "Flux rétabli",
       "streamConnected": "Flux en direct connecté",
-      "previewOnly": "Aperçu local uniquement · {reason}"
+      "previewOnly": "Aperçu local uniquement · {reason}",
+      "localPreview": "Aperçu local connecté · connectez-vous pour contrôler"
     },
     "tray": {
       "show": "Afficher skyphone",

@@ -62,8 +62,9 @@
     },
     "empty": {
       "signedOut": {
-        "title": "Zum Starten anmelden",
-        "sub": "Dein Telefonbildschirm erscheint hier"
+        "title": "Telefon für Vorschau verbinden",
+        "sub": "Lokale Vorschau ohne Anmeldung, oder anmelden für Sprach- & Textsteuerung",
+        "readySub": "Lokal ansehen oder anmelden, um zu steuern"
       },
       "idle": {
         "title": "Warte auf ein Telefon",
@@ -76,7 +77,8 @@
       "connecting": {
         "title": "Verbinde mit {name}…",
         "sub": "Video-Bridge & Skydive-Sitzung werden gestartet",
-        "loader": "Stream wird gestartet…"
+        "loader": "Stream wird gestartet…",
+        "previewSub": "Lokale Videovorschau wird gestartet…"
       },
       "preview": {
         "title": "Warte auf Video",
@@ -93,7 +95,7 @@
   "onboarding": {
     "signedOut": {
       "title": "Sprich mit deinem Telefon.",
-      "sub": "In drei kurzen Schritten übernimmst du Taps, Wischen und Tippen per Skydive."
+      "sub": "Sieh deinen Bildschirm sofort lokal oder melde dich an, um Taps, Wischen und Tippen zu übergeben."
     },
     "idle": {
       "title": "Telefon anschließen.",
@@ -111,7 +113,7 @@
       "account": {
         "signedOut": {
           "title": "Bei ChatGPT anmelden",
-          "desc": "Nutzt dein bestehendes ChatGPT-Konto mit Skydive."
+          "desc": "Nur Sprach- und Textsteuerung erfordern Anmeldung. Lokale Vorschau verbraucht kein Kontingent."
         },
         "signedIn": {
           "title": "Bei ChatGPT angemeldet",
@@ -140,7 +142,10 @@
         "auto": "Verbindet sich automatisch, wenn ein Telefon angeschlossen ist.",
         "button": "Sitzung starten",
         "retry": "Verbindung wiederholen",
-        "connecting": "Verbinde…"
+        "connecting": "Verbinde…",
+        "previewReady": "{name} ist online. Lokal ansehen oder anmelden, um zu steuern.",
+        "previewButton": "Bildschirmvorschau",
+        "signInButton": "Anmelden & Sitzung starten"
       }
     }
   },
@@ -173,6 +178,10 @@
       "preview": {
         "title": "Lokale Vorschau",
         "sub": "Du kannst dein Telefon sehen. Sprach- und Textsteuerung sind nicht verfügbar."
+      },
+      "previewSignedOut": {
+        "title": "Lokale Vorschau aktiv",
+        "sub": "Bei ChatGPT anmelden für Sprach- & Textsteuerung"
       }
     },
     "previewRetry": "Fernsteuerung wiederholen",
@@ -206,6 +215,10 @@
       "preview": {
         "title": "Lokale Vorschau aktiv",
         "sub": "Aktionen erscheinen wieder, sobald die Fernsteuerung verbunden ist."
+      },
+      "previewSignedOut": {
+        "title": "Lokale Vorschau verbraucht kein Kontingent",
+        "sub": "Melde dich bei ChatGPT an, um Sprach- oder Textbefehle zu senden."
       }
     },
     "action": {
@@ -238,7 +251,8 @@
       "live": "Sag deinem Telefon, was es tun soll…",
       "voice": "Hört zu… oder tippe eine Anweisung…",
       "offline": "Verbinde ein Telefon, um Anweisungen zu senden…",
-      "preview": "Nur lokale Vorschau"
+      "preview": "Nur lokale Vorschau",
+      "signedOut": "Bei ChatGPT anmelden für Sprach- & Textsteuerung…"
     },
     "send": "Anweisung senden",
     "stop": "Stopp",
@@ -273,7 +287,8 @@
       "newline": "Neue Zeile",
       "focus": "Eingabe fokussieren",
       "settings": "Einstellungen"
-    }
+    },
+    "voiceSignInTitle": "Bei ChatGPT anmelden, um Sprachsteuerung zu nutzen"
   },
   "settings": {
     "title": "Einstellungen",
@@ -334,7 +349,11 @@
     "retry": "Neu verbinden",
     "switchAccount": "Konto wechseln",
     "signInAgain": "Erneut anmelden",
-    "refresh": "Aktualisieren"
+    "refresh": "Aktualisieren",
+    "previewSignedOut": {
+      "title": "Lokale Vorschau aktiv",
+      "body": "Melde dich bei ChatGPT an, um per Sprache oder Text zu steuern. Die lokale Vorschau verbraucht kein Kontingent."
+    }
   },
   "errors": {
     "auth_required": "Melde dich zuerst mit ChatGPT an.",
@@ -411,6 +430,10 @@
     "generic": {
       "title": "Sitzung konnte nicht gestartet werden",
       "body": "Etwas ist schiefgelaufen. Verbinde dein Gerät erneut."
+    },
+    "offline": {
+      "title": "Gerät ist offline",
+      "body": "Verbinde das Kabel neu oder wecke das Gerät auf und aktualisiere dann."
     }
   },
   "status": {
@@ -439,7 +462,8 @@
       "streamInterrupted": "Stream unterbrochen · verbinde erneut…",
       "streamRestored": "Stream wiederhergestellt",
       "streamConnected": "Live-Stream verbunden",
-      "previewOnly": "Nur lokale Vorschau · {reason}"
+      "previewOnly": "Nur lokale Vorschau · {reason}",
+      "localPreview": "Lokale Vorschau verbunden · anmelden, um zu steuern"
     },
     "tray": {
       "show": "skyphone anzeigen",

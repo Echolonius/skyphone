@@ -62,8 +62,9 @@
     },
     "empty": {
       "signedOut": {
-        "title": "Sign in to begin",
-        "sub": "Your phone screen will appear here"
+        "title": "Connect a phone to preview",
+        "sub": "Preview locally without signing in, or sign in for voice & text control",
+        "readySub": "Preview screen locally, or sign in to control"
       },
       "idle": {
         "title": "Waiting for a phone",
@@ -76,6 +77,7 @@
       "connecting": {
         "title": "Connecting to {name}…",
         "sub": "Starting video bridge & Skydive session",
+        "previewSub": "Starting local video preview…",
         "loader": "Starting stream…"
       },
       "preview": {
@@ -93,7 +95,7 @@
   "onboarding": {
     "signedOut": {
       "title": "Talk to your phone.",
-      "sub": "Three quick steps to hand over taps, swipes, and typing."
+      "sub": "Preview your screen locally now, or sign in to hand over taps, swipes, and typing."
     },
     "idle": {
       "title": "Plug in your phone.",
@@ -111,7 +113,7 @@
       "account": {
         "signedOut": {
           "title": "Sign in to ChatGPT",
-          "desc": "Uses your existing ChatGPT account with Skydive."
+          "desc": "Only voice and text control need sign-in. Local preview uses no quota."
         },
         "signedIn": {
           "title": "Signed in to ChatGPT",
@@ -137,8 +139,11 @@
         "locked": "Sign in and connect a phone to begin.",
         "noDevice": "Waiting for an online phone…",
         "ready": "Ready to stream from {name}.",
+        "previewReady": "{name} is online. Preview locally or sign in to control.",
         "auto": "Auto-connects when a single phone is plugged in.",
         "button": "Start session",
+        "previewButton": "Preview screen",
+        "signInButton": "Sign in to start session",
         "retry": "Retry connection",
         "connecting": "Connecting…"
       }
@@ -173,6 +178,10 @@
       "preview": {
         "title": "Local preview",
         "sub": "You can view your phone. Voice and text control are unavailable."
+      },
+      "previewSignedOut": {
+        "title": "Local preview active",
+        "sub": "Sign in to ChatGPT for voice & text control"
       }
     },
     "previewRetry": "Retry remote control",
@@ -206,6 +215,10 @@
       "preview": {
         "title": "Local preview active",
         "sub": "Actions resume once remote control reconnects."
+      },
+      "previewSignedOut": {
+        "title": "Local preview uses no quota",
+        "sub": "Sign in to ChatGPT to send voice or text instructions."
       }
     },
     "action": {
@@ -238,7 +251,8 @@
       "live": "Tell your phone what to do…",
       "voice": "Listening… or type an instruction…",
       "offline": "Connect a phone to send instructions…",
-      "preview": "Local preview only"
+      "preview": "Local preview only",
+      "signedOut": "Sign in to ChatGPT for voice & text control…"
     },
     "send": "Send instruction",
     "stop": "Stop",
@@ -250,6 +264,7 @@
     },
     "voiceOnTitle": "{mic} · click to mute voice",
     "voiceOffTitle": "{mic} · click to start voice control",
+    "voiceSignInTitle": "Sign in to ChatGPT to use voice control",
     "quick": {
       "wechat": {
         "label": "Open WeChat",
@@ -331,6 +346,10 @@
       "title": "Preview only",
       "body": "Remote control is unavailable. You can keep watching the screen or retry."
     },
+    "previewSignedOut": {
+      "title": "Local preview active",
+      "body": "Sign in to ChatGPT to control with voice or text. Local preview uses no account quota."
+    },
     "retry": "Reconnect",
     "switchAccount": "Switch account",
     "signInAgain": "Sign in again",
@@ -373,6 +392,10 @@
     "unauthorized": {
       "title": "Allow USB debugging on your phone",
       "body": "Unlock your Android phone and tap Allow on the USB debugging prompt, then refresh."
+    },
+    "offline": {
+      "title": "Device is offline",
+      "body": "Reconnect the cable or wake your device, then refresh."
     },
     "adb_missing": {
       "title": "Android tools (adb) not found",
@@ -439,7 +462,8 @@
       "streamInterrupted": "Stream interrupted · reconnecting…",
       "streamRestored": "Stream restored",
       "streamConnected": "Live stream connected",
-      "previewOnly": "Local preview only · {reason}"
+      "previewOnly": "Local preview only · {reason}",
+      "localPreview": "Local preview connected · sign in to control"
     },
     "tray": {
       "show": "Show skyphone",
