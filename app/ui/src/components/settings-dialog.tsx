@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Globe, LogOut } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Globe, LogOut, RotateCcw } from "lucide-react";
 import { AnimatedTabs } from "@/components/motion/animated-tabs";
 import { Badge } from "@/components/ui/badge";
 import logoUrl from "../../assets/logo.svg?url";
@@ -29,6 +29,7 @@ interface SettingsDialogProps {
   onUpdatePreferences: (patch: Partial<Preferences>) => void;
   onSetLocale: (locale: string | null) => void;
   onLogout: () => void;
+  onReplayGuide: () => void;
 }
 
 export function SettingsDialog({
@@ -38,6 +39,7 @@ export function SettingsDialog({
   onUpdatePreferences,
   onSetLocale,
   onLogout,
+  onReplayGuide,
 }: SettingsDialogProps) {
   const { settings } = state.view;
   const { i18n } = state;
@@ -199,6 +201,30 @@ export function SettingsDialog({
                 onCheckedChange={(checked) => onUpdatePreferences({ auto_connect: checked })}
               />
             </label>
+          </section>
+
+          <section className="border-t border-border pt-3">
+            <button
+              id="replay-guide-btn"
+              type="button"
+              onClick={onReplayGuide}
+              className="flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-secondary/40 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-accent"
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground">
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[12px] font-medium text-foreground">
+                    {t("settings.replayGuide")}
+                  </span>
+                  <span className="mt-0.5 block text-[10.5px] leading-snug text-muted-foreground">
+                    {t("settings.replayGuideHint")}
+                  </span>
+                </span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            </button>
           </section>
 
           {settings.signed_in && (

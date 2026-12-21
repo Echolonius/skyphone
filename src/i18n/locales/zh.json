@@ -309,7 +309,9 @@
     "micIosDisabled": "iOS 设备暂不支持手机麦克风",
     "autoConnect": "单台设备自动连接",
     "accountSection": "账号",
-    "signOut": "退出登录"
+    "signOut": "退出登录",
+    "replayGuide": "重新查看新手引导",
+    "replayGuideHint": "重播粒子启动动画与 3 步交互式引导。"
   },
   "toast": {
     "sent": "指令已发送到手机",
@@ -454,6 +456,82 @@
       "minutes": "{ts} · {count} 分钟后到期",
       "hours": "{ts} · {count} 小时后到期",
       "days": "{ts} · {count} 天后到期"
+    }
+  },
+  "guide": {
+    "hello": "你好，Skyphone",
+    "tagline": "说出或输入指令，让手机帮你完成。",
+    "skipIntro": "跳过动画",
+    "skip": "跳过",
+    "back": "上一步",
+    "next": "下一步",
+    "finish": "完成，开始使用",
+    "stepLabel": "{current} / {total}",
+    "demoBadge": "交互演示",
+    "steps": {
+      "connect": {
+        "title": "连接手机",
+        "desc": "通过 USB、Wi-Fi 或模拟器接入手机，实时画面即刻呈现在展示台。",
+        "action": "模拟接入手机",
+        "replay": "重新演示连接",
+        "searching": "正在检测设备…",
+        "found": "手机已连接",
+        "streaming": "实时预览",
+        "waiting": "等待接入手机",
+        "hint": "与本地预览一致：即使未登录，也能先看到手机画面。",
+        "deviceName": "Pixel 9 Pro",
+        "deviceDetail": "Android 15 · USB"
+      },
+      "command": {
+        "title": "说出或输入指令",
+        "desc": "用自然语言描述需求，看 Skydive 一步步帮你点击、滑动和输入。",
+        "placeholder": "告诉手机要做什么…",
+        "send": "发送指令",
+        "tryLabel": "点击试试示例指令",
+        "samples": {
+          "settings": "打开设置",
+          "wechat": "打开微信查看未读消息"
+        },
+        "voice": "模拟语音输入",
+        "listening": "正在聆听…",
+        "timelineTitle": "Agent 动作时间线",
+        "timelineEmpty": "发送上方指令，在这里查看每一步模拟操作。",
+        "running": "正在操作手机…",
+        "steps": {
+          "understand": "理解指令意图",
+          "launchSettings": "打开系统设置",
+          "tapDisplay": "点击「显示与亮度」",
+          "launchWechat": "打开微信",
+          "tapUnread": "进入未读会话",
+          "customTap": "点击目标控件",
+          "done": "任务已完成"
+        }
+      },
+      "stop": {
+        "title": "随时停止",
+        "desc": "控制权始终在你手中。可随时一键停止当前任务，或打开设置调整偏好。",
+        "running": "Skydive 正在操作手机…",
+        "stopped": "已立即停止，手机控制权已交还给你。",
+        "idle": "准备就绪，可开始模拟任务",
+        "stopButton": "停止",
+        "runDemo": "运行模拟任务",
+        "stopHint": "点击「停止」或按 Esc 键立即中断操作。",
+        "settingsHint": "随时打开设置调整偏好。",
+        "openSettings": "试试 {shortcut}",
+        "settingsTitle": "设置",
+        "settingsSubtitle": "速度、推理强度、麦克风、主题与语言",
+        "settingsToast": "已通过 {shortcut} 打开设置"
+      }
+    },
+    "phone": {
+      "messages": "信息",
+      "settings": "设置",
+      "camera": "相机",
+      "photos": "照片",
+      "unread": "{count} 条未读",
+      "display": "显示与亮度",
+      "battery": "电池",
+      "network": "无线局域网与网络"
     }
   }
 }

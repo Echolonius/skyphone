@@ -309,7 +309,9 @@
     "micIosDisabled": "iOS デバイスではスマホのマイクを利用できません",
     "autoConnect": "デバイスが 1 台のとき自動接続",
     "accountSection": "アカウント",
-    "signOut": "サインアウト"
+    "signOut": "サインアウト",
+    "replayGuide": "オンボーディングを再表示",
+    "replayGuideHint": "パーティクル演出と3ステップのガイドをもう一度再生します。"
   },
   "toast": {
     "sent": "スマホに送信しました",
@@ -454,6 +456,82 @@
       "minutes": "{ts} · あと{count}分",
       "hours": "{ts} · あと{count}時間",
       "days": "{ts} · あと{count}日"
+    }
+  },
+  "guide": {
+    "hello": "こんにちは、Skyphone",
+    "tagline": "話しかけるか入力するだけで、スマホがあなたの代わりに操作します。",
+    "skipIntro": "スキップ",
+    "skip": "スキップ",
+    "back": "戻る",
+    "next": "次へ",
+    "finish": "はじめる",
+    "stepLabel": "{current} / {total}",
+    "demoBadge": "インタラクティブデモ",
+    "steps": {
+      "connect": {
+        "title": "スマホを接続",
+        "desc": "USB・Wi-Fi・シミュレーターで接続すると、スマホの画面がリアルタイムで表示されます。",
+        "action": "デモのスマホを接続",
+        "replay": "接続を再現",
+        "searching": "デバイスを検出中…",
+        "found": "スマホが接続されました",
+        "streaming": "ライブプレビュー",
+        "waiting": "スマホを待機中",
+        "hint": "サインイン前でも、まずローカルプレビューで画面を確認できます。",
+        "deviceName": "Pixel 9 Pro",
+        "deviceDetail": "Android 15 · USB"
+      },
+      "command": {
+        "title": "話すか入力するだけ",
+        "desc": "自然な言葉で指示すると、Skydive がタップ・スワイプ・入力を順番に実行します。",
+        "placeholder": "スマホへの指示を入力…",
+        "send": "指示を送信",
+        "tryLabel": "サンプル指示を試す",
+        "samples": {
+          "settings": "設定を開いて",
+          "wechat": "WeChatで未読メッセージを確認して"
+        },
+        "voice": "音声入力をシミュレート",
+        "listening": "聞き取り中…",
+        "timelineTitle": "エージェントの操作履歴",
+        "timelineEmpty": "上の指示を送信すると、各ステップのデモ操作がここに表示されます。",
+        "running": "スマホを操作中…",
+        "steps": {
+          "understand": "指示を理解しました",
+          "launchSettings": "設定アプリを開きました",
+          "tapDisplay": "「画面と明るさ」をタップ",
+          "launchWechat": "WeChat を開きました",
+          "tapUnread": "未読の会話を開きました",
+          "customTap": "対象の要素をタップしました",
+          "done": "タスクが完了しました"
+        }
+      },
+      "stop": {
+        "title": "いつでも停止",
+        "desc": "操作の主導権は常にあなたに。実行中のタスクを即座に停止したり、設定を開いたりできます。",
+        "running": "Skydive がスマホを操作中…",
+        "stopped": "即座に停止しました。操作権があなたに戻りました。",
+        "idle": "デモタスクを開始できます",
+        "stopButton": "停止",
+        "runDemo": "デモタスクを開始",
+        "stopHint": "「停止」をクリックするか Esc キーですぐに中断できます。",
+        "settingsHint": "いつでも設定を開けます。",
+        "openSettings": "{shortcut} を試す",
+        "settingsTitle": "設定",
+        "settingsSubtitle": "速度・推論レベル・マイク・テーマ・言語",
+        "settingsToast": "{shortcut} で設定を開きました"
+      }
+    },
+    "phone": {
+      "messages": "メッセージ",
+      "settings": "設定",
+      "camera": "カメラ",
+      "photos": "写真",
+      "unread": "未読 {count} 件",
+      "display": "画面と明るさ",
+      "battery": "バッテリー",
+      "network": "Wi-Fiとネットワーク"
     }
   }
 }

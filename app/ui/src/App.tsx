@@ -2,6 +2,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { Composer } from "@/components/composer";
 import { NoticeBanner } from "@/components/notice-banner";
+import { OnboardingFlow } from "@/components/onboarding/onboarding-flow";
 import { OnboardingPanel } from "@/components/onboarding-panel";
 import { PhoneStage } from "@/components/phone-stage";
 import { SessionPanel } from "@/components/session-panel";
@@ -29,6 +30,18 @@ export function App() {
   const [fatalError, setFatalError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(params.get("panel") === "settings");
   const [langMenuOpen, setLangMenuOpen] = React.useState(params.get("langmenu") === "open");
+  const [guideSession, setGuideSession] = React.useState(0);
+  const [guideDismissed, setGuideDismissed] = React.useState(false);
+  const [guideInitialStep, setGuideInitialStep] = React.useState<number | undefined>(() => {
+    const raw = params.get("guide");
+    return raw === "1" || raw === "2" || raw === "3" ? Number(raw) - 1 : undefined;
+  });
+  const introFreeze = React.useMemo(() => {
+    const raw = params.get("introFreeze");
+    if (raw === null) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null;
+  }, [params]);
   const [dismissedNoticeKey, setDismissedNoticeKey] = React.useState<string | null>(null);
   const [retryingControl, setRetryingControl] = React.useState(false);
   const [systemDark, setSystemDark] = React.useState(() => resolveDark("system"));
@@ -121,6 +134,14 @@ export function App() {
 
   const themePref = state?.view.settings.theme ?? params.get("theme") ?? "light";
   const isDark = themePref === "system" ? systemDark : themePref === "dark";
+  const showGuide = Boolean(
+    state &&
+      !guideDismissed &&
+      (!state.snapshot.preferences.onboarding_completed ||
+        guideSession > 0 ||
+        params.get("guide") !== null ||
+        introFreeze !== null),
+  );
 
   React.useEffect(() => {
     const root = document.documentElement;
@@ -203,7 +224,22 @@ export function App() {
     [runCommand, handleRefreshDevices, handleRetrySession],
   );
 
+  const handleCompleteGuide = React.useCallback(async () => {
+    setGuideDismissed(true);
+    setGuideInitialStep(undefined);
+    const next = await runCommand<DesktopState>("set_onboarding_completed", { completed: true });
+    if (next) applyState(next);
+  }, [runCommand, applyState]);
+
+  const handleReplayGuide = React.useCallback(() => {
+    setSettingsOpen(false);
+    setGuideInitialStep(undefined);
+    setGuideDismissed(false);
+    setGuideSession((n) => n + 1);
+  }, []);
+
   React.useEffect(() => {
+    if (showGuide) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key === ",") {
@@ -220,7 +256,7 @@ export function App() {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [runCommand, settingsOpen]);
+  }, [runCommand, settingsOpen, showGuide]);
 
   if (!state) {
     return (
@@ -339,7 +375,20 @@ export function App() {
             setSettingsOpen(false);
             void runCommand("logout");
           }}
+          onReplayGuide={handleReplayGuide}
         />
+
+        {showGuide && (
+          <OnboardingFlow
+            key={guideSession}
+            i18n={state.i18n}
+            dark={isDark}
+            isMac={isMac}
+            initialStep={guideInitialStep}
+            freezeIntroProgress={introFreeze}
+            onComplete={() => void handleCompleteGuide()}
+          />
+        )}
 
         <Toaster theme={isDark ? "dark" : "light"} />
       </div>

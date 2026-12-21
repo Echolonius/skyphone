@@ -309,7 +309,9 @@
     "micIosDisabled": "El micrófono del teléfono no es compatible con iOS",
     "autoConnect": "Conectar automáticamente un único dispositivo",
     "accountSection": "Cuenta",
-    "signOut": "Cerrar sesión"
+    "signOut": "Cerrar sesión",
+    "replayGuide": "Volver a ver la guía",
+    "replayGuideHint": "Repite la animación de partículas y el recorrido interactivo de 3 pasos."
   },
   "toast": {
     "sent": "Enviado a tu teléfono",
@@ -454,6 +456,82 @@
       "minutes": "{ts} · en {count} min",
       "hours": "{ts} · en {count} h",
       "days": "{ts} · en {count} d"
+    }
+  },
+  "guide": {
+    "hello": "Hola, skyphone",
+    "tagline": "Di o escribe una instrucción y deja que tu teléfono lo haga por ti.",
+    "skipIntro": "Omitir",
+    "skip": "Omitir",
+    "back": "Atrás",
+    "next": "Continuar",
+    "finish": "Comenzar",
+    "stepLabel": "{current} / {total}",
+    "demoBadge": "Demostración interactiva",
+    "steps": {
+      "connect": {
+        "title": "Conecta tu teléfono",
+        "desc": "Conéctalo por USB, Wi-Fi o simulador. La pantalla aparece al instante en el escenario.",
+        "action": "Conectar teléfono de prueba",
+        "replay": "Repetir conexión",
+        "searching": "Detectando teléfono…",
+        "found": "Teléfono conectado",
+        "streaming": "Vista previa en vivo",
+        "waiting": "Esperando un teléfono",
+        "hint": "Ve tu pantalla en local de inmediato, incluso antes de iniciar sesión.",
+        "deviceName": "Pixel 9 Pro",
+        "deviceDetail": "Android 15 · USB"
+      },
+      "command": {
+        "title": "Di o escribe un comando",
+        "desc": "Pide con naturalidad. Observa cómo Skydive toca, desliza y escribe paso a paso.",
+        "placeholder": "Dile a tu teléfono qué hacer…",
+        "send": "Enviar instrucción",
+        "tryLabel": "Prueba una instrucción de ejemplo",
+        "samples": {
+          "settings": "Abrir Ajustes",
+          "wechat": "Abrir WeChat y ver mensajes no leídos"
+        },
+        "voice": "Simular entrada de voz",
+        "listening": "Escuchando…",
+        "timelineTitle": "Actividad del agente",
+        "timelineEmpty": "Envía una instrucción arriba para ver cada acción simulada aquí.",
+        "running": "Operando tu teléfono…",
+        "steps": {
+          "understand": "Instrucción comprendida",
+          "launchSettings": "Ajustes abierto",
+          "tapDisplay": "Pantalla y brillo pulsado",
+          "launchWechat": "WeChat abierto",
+          "tapUnread": "Conversación no leída abierta",
+          "customTap": "Elemento pulsado",
+          "done": "Tarea completada"
+        }
+      },
+      "stop": {
+        "title": "Detén cuando quieras",
+        "desc": "Tú tienes el control. Detén una tarea al instante o abre los Ajustes cuando lo necesites.",
+        "running": "Skydive está operando tu teléfono…",
+        "stopped": "Detenido al instante. Vuelves a tener el control.",
+        "idle": "Listo para simular una tarea",
+        "stopButton": "Detener",
+        "runDemo": "Iniciar tarea de prueba",
+        "stopHint": "Haz clic en Detener o pulsa Esc para parar al instante.",
+        "settingsHint": "Abre los Ajustes en cualquier momento.",
+        "openSettings": "Probar {shortcut}",
+        "settingsTitle": "Ajustes",
+        "settingsSubtitle": "Velocidad, razonamiento, micrófono, tema e idioma",
+        "settingsToast": "Ajustes abiertos con {shortcut}"
+      }
+    },
+    "phone": {
+      "messages": "Mensajes",
+      "settings": "Ajustes",
+      "camera": "Cámara",
+      "photos": "Fotos",
+      "unread": "{count} sin leer",
+      "display": "Pantalla y brillo",
+      "battery": "Batería",
+      "network": "Wi-Fi y red"
     }
   }
 }

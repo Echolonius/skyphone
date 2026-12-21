@@ -309,7 +309,9 @@
     "micIosDisabled": "Le micro du téléphone n’est pas pris en charge sur iOS",
     "autoConnect": "Connexion automatique d’un appareil unique",
     "accountSection": "Compte",
-    "signOut": "Se déconnecter"
+    "signOut": "Se déconnecter",
+    "replayGuide": "Revoir le guide de démarrage",
+    "replayGuideHint": "Rejouer l’animation de particules et le guide interactif en 3 étapes."
   },
   "toast": {
     "sent": "Envoyé à votre téléphone",
@@ -454,6 +456,82 @@
       "minutes": "{ts} · dans {count} min",
       "hours": "{ts} · dans {count} h",
       "days": "{ts} · dans {count} j"
+    }
+  },
+  "guide": {
+    "hello": "Bonjour, skyphone",
+    "tagline": "Dictez ou saisissez une instruction, votre téléphone s’en occupe.",
+    "skipIntro": "Passer",
+    "skip": "Passer",
+    "back": "Retour",
+    "next": "Continuer",
+    "finish": "Commencer",
+    "stepLabel": "{current} / {total}",
+    "demoBadge": "Démo interactive",
+    "steps": {
+      "connect": {
+        "title": "Connectez votre téléphone",
+        "desc": "Branchez-le en USB, Wi-Fi ou lancez un simulateur. Son écran s’affiche aussitôt.",
+        "action": "Connecter un téléphone démo",
+        "replay": "Rejouer la connexion",
+        "searching": "Détection du téléphone…",
+        "found": "Téléphone connecté",
+        "streaming": "Aperçu en direct",
+        "waiting": "En attente d’un téléphone",
+        "hint": "Voyez votre écran en local tout de suite, même avant connexion au compte.",
+        "deviceName": "Pixel 9 Pro",
+        "deviceDetail": "Android 15 · USB"
+      },
+      "command": {
+        "title": "Parlez ou tapez une commande",
+        "desc": "Demandez naturellement. Regardez Skydive toucher, glisser et saisir étape par étape.",
+        "placeholder": "Dites à votre téléphone quoi faire…",
+        "send": "Envoyer l’instruction",
+        "tryLabel": "Essayez un exemple d’instruction",
+        "samples": {
+          "settings": "Ouvrir les Réglages",
+          "wechat": "Ouvrir WeChat et voir les messages non lus"
+        },
+        "voice": "Simuler la saisie vocale",
+        "listening": "À l’écoute…",
+        "timelineTitle": "Activité de l’agent",
+        "timelineEmpty": "Envoyez une instruction ci-dessus pour voir chaque action simulée ici.",
+        "running": "Contrôle de votre téléphone…",
+        "steps": {
+          "understand": "Instruction comprise",
+          "launchSettings": "Réglages ouverts",
+          "tapDisplay": "Luminosité et affichage touché",
+          "launchWechat": "WeChat ouvert",
+          "tapUnread": "Conversation non lue ouverte",
+          "customTap": "Élément correspondant touché",
+          "done": "Tâche terminée"
+        }
+      },
+      "stop": {
+        "title": "Arrêtez à tout moment",
+        "desc": "Vous gardez le contrôle. Interrompez une tâche instantanément ou ouvrez les Réglages.",
+        "running": "Skydive contrôle votre téléphone…",
+        "stopped": "Arrêt immédiat. Vous avez repris le contrôle.",
+        "idle": "Prêt à simuler une tâche",
+        "stopButton": "Arrêter",
+        "runDemo": "Lancer une tâche démo",
+        "stopHint": "Cliquez sur Arrêter ou appuyez sur Échap pour stopper net.",
+        "settingsHint": "Ouvrez les Réglages à tout moment.",
+        "openSettings": "Essayer {shortcut}",
+        "settingsTitle": "Réglages",
+        "settingsSubtitle": "Vitesse, réflexion, micro, thème et langue",
+        "settingsToast": "Réglages ouverts avec {shortcut}"
+      }
+    },
+    "phone": {
+      "messages": "Messages",
+      "settings": "Réglages",
+      "camera": "Appareil photo",
+      "photos": "Photos",
+      "unread": "{count} non lus",
+      "display": "Luminosité et affichage",
+      "battery": "Batterie",
+      "network": "Wi-Fi et réseau"
     }
   }
 }

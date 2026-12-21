@@ -161,6 +161,14 @@ async fn update_preferences(
 }
 
 #[tauri::command]
+fn set_onboarding_completed(
+    completed: bool,
+    ctrl: tauri::State<'_, Arc<AppController>>,
+) -> Result<DesktopState, AppError> {
+    ctrl.set_onboarding_completed(completed)
+}
+
+#[tauri::command]
 async fn refresh_devices(ctrl: tauri::State<'_, Arc<AppController>>) -> Result<(), AppError> {
     Arc::clone(&ctrl).refresh_devices_manual().await;
     Ok(())
@@ -206,6 +214,7 @@ pub fn run() {
             set_voice,
             select_device,
             update_preferences,
+            set_onboarding_completed,
             refresh_devices,
             hide_to_tray,
         ])

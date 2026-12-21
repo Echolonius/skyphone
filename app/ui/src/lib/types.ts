@@ -38,6 +38,7 @@ export interface Preferences {
   mic: string;
   language: string | null;
   theme: string;
+  onboarding_completed: boolean;
 }
 
 export interface DeviceSummary {
@@ -209,6 +210,7 @@ export interface ViewModel {
     reasoning: string;
     mic: string;
     auto_connect: boolean;
+    onboarding_completed: boolean;
     speed_hint: string;
     mic_hint: string;
     phone_mic_disabled: boolean;

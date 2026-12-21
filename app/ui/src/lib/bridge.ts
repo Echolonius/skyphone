@@ -254,10 +254,18 @@ export function createBridge(): SkyphoneBridge {
             reasoning: prefs.reasoning,
             mic: prefs.mic,
             auto_connect: prefs.auto_connect,
+            onboarding_completed: prefs.onboarding_completed,
             theme,
             language: locale,
           };
           emit(next);
+          return state as T;
+        }
+        case "set_onboarding_completed": {
+          const completed = Boolean(args.completed);
+          state.snapshot.preferences.onboarding_completed = completed;
+          state.view.settings.onboarding_completed = completed;
+          emit(state);
           return state as T;
         }
         case "select_device": {

@@ -493,6 +493,16 @@ impl AppController {
         self.update(|core| core.select_device(id));
     }
 
+    pub fn set_onboarding_completed(&self, completed: bool) -> Result<DesktopState, AppError> {
+        let state = {
+            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            core.set_onboarding_completed(completed)?;
+            core.desktop_state()
+        };
+        self.publish(&state);
+        Ok(state)
+    }
+
     pub async fn update_preferences(
         self: &Arc<Self>,
         prefs: Preferences,

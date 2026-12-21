@@ -637,6 +637,14 @@ impl AppCore {
         self.sync_labels();
     }
 
+    pub fn set_onboarding_completed(&mut self, completed: bool) -> Result<(), AppError> {
+        let mut prefs = self.snapshot.preferences.clone();
+        prefs.onboarding_completed = completed;
+        save_preferences(&self.config_path, &prefs)?;
+        self.snapshot.preferences = prefs;
+        Ok(())
+    }
+
     pub fn set_preferences(&mut self, prefs: Preferences) -> Result<(), AppError> {
         let mut prefs = prefs.validate()?;
         let mic = MicSource::parse_opt(&prefs.mic).unwrap_or_default();
@@ -1167,5 +1175,33 @@ mod tests {
         let err = core.begin_connect(&unauth).unwrap_err();
         assert_eq!(err.code, "unauthorized");
         assert_eq!(core.snapshot().error_kind.as_deref(), Some("unauthorized"));
+    }
+
+    #[test]
+    fn onboarding_completion_persists_and_preserves_other_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_file = dir.path().join("auth.json");
+        let cfg = dir.path().join("config.json");
+        let mut core = AppCore::with_config_path(auth_file.clone(), cfg.clone());
+        assert!(!core.desktop_state().view.settings.onboarding_completed);
+
+        let mut prefs = core.snapshot().preferences;
+        prefs.theme = "dark".to_owned();
+        prefs.language = Some("ja".to_owned());
+        core.set_preferences(prefs).unwrap();
+
+        core.set_onboarding_completed(true).unwrap();
+        let state = core.desktop_state();
+        assert!(state.snapshot.preferences.onboarding_completed);
+        assert!(state.view.settings.onboarding_completed);
+        assert_eq!(state.snapshot.preferences.theme, "dark");
+        assert_eq!(state.i18n.locale, "ja");
+
+        let mut core = AppCore::with_config_path(auth_file, cfg);
+        assert!(core.snapshot().preferences.onboarding_completed);
+        assert_eq!(core.snapshot().preferences.theme, "dark");
+
+        core.set_onboarding_completed(false).unwrap();
+        assert!(!core.desktop_state().view.settings.onboarding_completed);
     }
 }

@@ -28,6 +28,9 @@ pub struct Preferences {
     pub language: Option<String>,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// `false` for fresh installs and legacy configs so the particle intro + guide shows once.
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for Preferences {
@@ -39,6 +42,7 @@ impl Default for Preferences {
             mic: default_mic(),
             language: None,
             theme: default_theme(),
+            onboarding_completed: false,
         }
     }
 }
@@ -120,6 +124,7 @@ mod tests {
             mic: "phone".into(),
             language: Some("zh-Hans-CN".into()),
             theme: "dark".into(),
+            onboarding_completed: false,
         }
         .validate()
         .unwrap();
@@ -172,5 +177,33 @@ mod tests {
 
         fs::write(&path, "{not-json").unwrap();
         assert_eq!(load_preferences(&path), Preferences::default());
+    }
+
+    #[test]
+    fn onboarding_completed_defaults_false_for_fresh_and_legacy_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing/config.json");
+        assert!(!load_preferences(&missing).onboarding_completed);
+
+        let legacy = dir.path().join("legacy/config.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(
+            &legacy,
+            r#"{"speed":"ultrafast","reasoning":"high","auto_connect":false,"mic":"phone","language":"zh","theme":"dark"}"#,
+        )
+        .unwrap();
+        let migrated = load_preferences(&legacy);
+        assert!(!migrated.onboarding_completed);
+        assert_eq!(migrated.speed, "ultrafast");
+        assert_eq!(migrated.theme, "dark");
+
+        let completed = Preferences {
+            onboarding_completed: true,
+            ..migrated
+        };
+        save_preferences(&legacy, &completed).unwrap();
+        let reloaded = load_preferences(&legacy);
+        assert!(reloaded.onboarding_completed);
+        assert_eq!(reloaded, completed);
     }
 }

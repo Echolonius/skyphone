@@ -43,6 +43,7 @@ fn build_state(scenario: &str, bundle: &LocaleBundle) -> crate::view::DesktopSta
     let signed_out = scenario == "signed_out" || scenario == "waiting";
     let mut prefs = Preferences {
         language: Some(bundle.locale.clone()),
+        onboarding_completed: scenario != "guide",
         ..Preferences::default()
     };
     if scenario == "ultrafast" {
@@ -209,6 +210,7 @@ fn write_ui_preview_fixture_when_requested() {
     let mut catalogs = BTreeMap::new();
     let mut scenarios: BTreeMap<String, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
     let names = [
+        "guide",
         "signed_out",
         "waiting",
         "idle",

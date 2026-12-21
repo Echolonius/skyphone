@@ -309,7 +309,9 @@
     "micIosDisabled": "Phone mic is not supported on iOS devices",
     "autoConnect": "Auto-connect single device",
     "accountSection": "Account",
-    "signOut": "Sign out"
+    "signOut": "Sign out",
+    "replayGuide": "Replay onboarding guide",
+    "replayGuideHint": "Watch the particle intro and 3-step interactive tour again."
   },
   "toast": {
     "sent": "Sent to your phone",
@@ -454,6 +456,82 @@
       "minutes": "{ts} · in {count} min",
       "hours": "{ts} · in {count} h",
       "days": "{ts} · in {count} d"
+    }
+  },
+  "guide": {
+    "hello": "Hello, skyphone",
+    "tagline": "Speak or type an instruction, and let your phone do it for you.",
+    "skipIntro": "Skip",
+    "skip": "Skip",
+    "back": "Back",
+    "next": "Continue",
+    "finish": "Get started",
+    "stepLabel": "{current} / {total}",
+    "demoBadge": "Interactive demo",
+    "steps": {
+      "connect": {
+        "title": "Connect your phone",
+        "desc": "Plug in via USB, Wi-Fi, or boot a simulator. Your phone screen appears on stage in real time.",
+        "action": "Connect demo phone",
+        "replay": "Replay connection",
+        "searching": "Detecting phone…",
+        "found": "Phone connected",
+        "streaming": "Live preview",
+        "waiting": "Waiting for a phone",
+        "hint": "See your screen locally right away, even before signing in.",
+        "deviceName": "Pixel 9 Pro",
+        "deviceDetail": "Android 15 · USB"
+      },
+      "command": {
+        "title": "Speak or type a command",
+        "desc": "Ask naturally. Watch Skydive tap, swipe, and type on your phone step by step.",
+        "placeholder": "Tell your phone what to do…",
+        "send": "Send instruction",
+        "tryLabel": "Try a sample instruction",
+        "samples": {
+          "settings": "Open Settings",
+          "wechat": "Open WeChat and check unread messages"
+        },
+        "voice": "Simulate voice input",
+        "listening": "Listening…",
+        "timelineTitle": "Agent activity",
+        "timelineEmpty": "Send an instruction above to watch each simulated action here.",
+        "running": "Operating your phone…",
+        "steps": {
+          "understand": "Understood instruction",
+          "launchSettings": "Opened Settings",
+          "tapDisplay": "Tapped Display & brightness",
+          "launchWechat": "Opened WeChat",
+          "tapUnread": "Opened unread conversation",
+          "customTap": "Tapped matching element",
+          "done": "Task finished"
+        }
+      },
+      "stop": {
+        "title": "Stop anytime",
+        "desc": "You are always in control. Halt an active task instantly, or open Settings whenever you need.",
+        "running": "Skydive is operating your phone…",
+        "stopped": "Stopped immediately. Control is back in your hands.",
+        "idle": "Ready to simulate a task",
+        "stopButton": "Stop",
+        "runDemo": "Start demo task",
+        "stopHint": "Click Stop or press Esc to halt immediately.",
+        "settingsHint": "Open Settings anytime.",
+        "openSettings": "Try {shortcut}",
+        "settingsTitle": "Settings",
+        "settingsSubtitle": "Speed, reasoning, microphone, theme & language",
+        "settingsToast": "Settings opened with {shortcut}"
+      }
+    },
+    "phone": {
+      "messages": "Messages",
+      "settings": "Settings",
+      "camera": "Camera",
+      "photos": "Photos",
+      "unread": "{count} unread",
+      "display": "Display & brightness",
+      "battery": "Battery",
+      "network": "Wi-Fi & network"
     }
   }
 }

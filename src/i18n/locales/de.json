@@ -309,7 +309,9 @@
     "micIosDisabled": "Telefonmikrofon wird auf iOS-Geräten nicht unterstützt",
     "autoConnect": "Einzelnes Gerät automatisch verbinden",
     "accountSection": "Konto",
-    "signOut": "Abmelden"
+    "signOut": "Abmelden",
+    "replayGuide": "Einführung erneut ansehen",
+    "replayGuideHint": "Partikel-Intro und 3-Schritte-Tour erneut abspielen."
   },
   "toast": {
     "sent": "An dein Telefon gesendet",
@@ -454,6 +456,82 @@
       "minutes": "{ts} · in {count} Min.",
       "hours": "{ts} · in {count} Std.",
       "days": "{ts} · in {count} Tagen"
+    }
+  },
+  "guide": {
+    "hello": "Hallo, skyphone",
+    "tagline": "Sprich oder tippe einen Befehl – dein Telefon erledigt den Rest.",
+    "skipIntro": "Überspringen",
+    "skip": "Überspringen",
+    "back": "Zurück",
+    "next": "Weiter",
+    "finish": "Loslegen",
+    "stepLabel": "{current} / {total}",
+    "demoBadge": "Interaktive Demo",
+    "steps": {
+      "connect": {
+        "title": "Telefon verbinden",
+        "desc": "Per USB, WLAN oder Simulator verbinden – der Live-Bildschirm erscheint sofort auf der Bühne.",
+        "action": "Demo-Telefon verbinden",
+        "replay": "Verbindung wiederholen",
+        "searching": "Suche nach Gerät…",
+        "found": "Telefon verbunden",
+        "streaming": "Live-Vorschau",
+        "waiting": "Warte auf Telefon",
+        "hint": "Lokale Vorschau sofort möglich – auch vor der Anmeldung.",
+        "deviceName": "Pixel 9 Pro",
+        "deviceDetail": "Android 15 · USB"
+      },
+      "command": {
+        "title": "Befehl sprechen oder tippen",
+        "desc": "Formuliere ganz natürlich. Sieh zu, wie Skydive Schritt für Schritt tippt und wischt.",
+        "placeholder": "Was soll dein Telefon tun…",
+        "send": "Befehl senden",
+        "tryLabel": "Beispielbefehl testen",
+        "samples": {
+          "settings": "Einstellungen öffnen",
+          "wechat": "WeChat öffnen & Ungelesenes prüfen"
+        },
+        "voice": "Spracheingabe testen",
+        "listening": "Höre zu…",
+        "timelineTitle": "Agent-Aktivität",
+        "timelineEmpty": "Sende oben einen Befehl, um die simulierten Schritte zu sehen.",
+        "running": "Telefon wird bedient…",
+        "steps": {
+          "understand": "Befehl verstanden",
+          "launchSettings": "Einstellungen geöffnet",
+          "tapDisplay": "Display & Helligkeit angetippt",
+          "launchWechat": "WeChat geöffnet",
+          "tapUnread": "Ungelesenen Chat geöffnet",
+          "customTap": "Element angetippt",
+          "done": "Aufgabe abgeschlossen"
+        }
+      },
+      "stop": {
+        "title": "Jederzeit stoppen",
+        "desc": "Du behältst die Kontrolle. Stoppe Aufgaben sofort oder öffne jederzeit die Einstellungen.",
+        "running": "Skydive bedient dein Telefon…",
+        "stopped": "Sofort gestoppt. Du hast wieder die Kontrolle.",
+        "idle": "Bereit für eine Demo-Aufgabe",
+        "stopButton": "Stopp",
+        "runDemo": "Demo-Aufgabe starten",
+        "stopHint": "Klicke auf Stopp oder drücke Esc zum sofortigen Abbruch.",
+        "settingsHint": "Einstellungen jederzeit öffnen.",
+        "openSettings": "{shortcut} testen",
+        "settingsTitle": "Einstellungen",
+        "settingsSubtitle": "Tempo, Denkaufwand, Mikrofon, Design & Sprache",
+        "settingsToast": "Einstellungen mit {shortcut} geöffnet"
+      }
+    },
+    "phone": {
+      "messages": "Nachrichten",
+      "settings": "Einstellungen",
+      "camera": "Kamera",
+      "photos": "Fotos",
+      "unread": "{count} ungelesen",
+      "display": "Display & Helligkeit",
+      "battery": "Batterie",
+      "network": "WLAN & Netzwerk"
     }
   }
 }
