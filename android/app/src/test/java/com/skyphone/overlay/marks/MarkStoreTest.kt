@@ -54,4 +54,28 @@ class MarkStoreTest {
         assertTrue(store.expire(5100))
         assertEquals("", store.caption())
     }
+
+    @Test fun streamingClassificationSeparatesDeltasFromTurnEndCancelClearAndShapes() {
+        preview("begin")
+        preview("delta", "你")
+        val delta = stream.preview(JSONObject().put("command_id", "a").put("op", "delta").put("append", "好"))!!
+        assertTrue(MarkStore.isStreamingDelta(delta))
+        assertFalse(store.hasShapes())
+
+        val cancel = stream.preview(JSONObject().put("command_id", "a").put("op", "cancelled"))!!
+        assertFalse(MarkStore.isStreamingDelta(cancel))
+
+        preview("begin")
+        preview("delta", "草")
+        val ready = stream.ready("a", JSONObject("""{"type":"computer.label","drawing_id":"d","text":"草稿完成"}"""))!!
+        assertFalse(MarkStore.isStreamingDelta(ready))
+
+        val shape = stream.ready("s", JSONObject("""{"type":"computer.circle","radius":12}"""))!!
+        assertFalse(MarkStore.isStreamingDelta(shape))
+        deliver(shape)
+        assertTrue(store.hasShapes())
+
+        val clear = stream.ready("x", JSONObject("""{"type":"computer.clear"}"""))!!
+        assertFalse(MarkStore.isStreamingDelta(clear))
+    }
 }

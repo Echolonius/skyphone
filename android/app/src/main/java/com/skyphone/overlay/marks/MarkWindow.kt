@@ -31,29 +31,43 @@ internal class MarkWindow private constructor(private val app: Context, stop: ((
     private val display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
     private val ctx = app.createDisplayContext(display).createWindowContext(LayoutParams.TYPE_APPLICATION_OVERLAY, null)
     private val wm = ctx.getSystemService(WindowManager::class.java)
-    val controls = stop?.let { SessionOverlay(ctx, it) }
+    val controls = stop?.let { SessionOverlay(ctx, it, ::activateControls) }
     val annotationsEnabled get() = prefs.getBoolean("marks_text", true) || prefs.getBoolean("marks_shapes", true)
     private val board = Board(ctx)
     private val root = controls ?: board
     private val stream = MarkStream()
+    private lateinit var params: LayoutParams
+    private var controlsActivated = false
+
     init {
         if (controls != null) {
             controls.addView(board, 0)
             board.captions = Consumer(controls::setCaption)
             redraw()
         }
-        val params = LayoutParams(-1, -1, LayoutParams.TYPE_APPLICATION_OVERLAY,
-            LayoutParams.FLAG_NOT_FOCUSABLE or
+        params = LayoutParams(-1, -1, LayoutParams.TYPE_APPLICATION_OVERLAY,
+            LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE or
             LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT).apply {
             setFitInsetsTypes(0)
             layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.START
-            alpha = minOf(.79f, ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch)
-            if (controls == null) flags = flags or LayoutParams.FLAG_NOT_TOUCHABLE
+            // Android 12+ blocks touches passing through FLAG_NOT_TOUCHABLE overlays whose window
+            // alpha exceeds maximumObscuringOpacityForTouch. Pure annotation windows stay pass-through
+            // and keep that cap; the session window starts transparent + NOT_TOUCHABLE, then becomes
+            // fully opaque once its touchable region is restricted to the control panel.
+            alpha = BoardMetrics.windowAlpha(controls != null, false,
+                ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch)
             title = if (controls == null) "Skyphone Marks" else "Skyphone"
         }
         wm.addView(root, params)
+    }
+
+    private fun activateControls() {
+        if (controls == null || controlsActivated || !root.isAttachedToWindow) return
+        params.flags = params.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        params.alpha = BoardMetrics.windowAlpha(true, true, 1f)
+        runCatching { wm.updateViewLayout(root, params) }.onSuccess { controlsActivated = true }
     }
     val attached get() = root.isAttachedToWindow
     fun redraw() {

@@ -122,6 +122,7 @@ class OverlayService : Service() {
     private var capturer: ProjectionCapturer? = null
     private var rtcClient: SkydiveRtcClient? = null
     private var marks: MarkWindow? = null
+    private var negotiatedMarks = false
     private var executor: CommandExecutor? = null
     private var rootInput: RootInputConnection? = null
     private var startupJob: Job? = null
@@ -219,12 +220,34 @@ class OverlayService : Service() {
         val prefs = getSharedPreferences("skyphone_prefs", MODE_PRIVATE)
         val annotate = prefs.getBoolean("marks_text", true) || prefs.getBoolean("marks_shapes", true)
         val controls = prefs.getBoolean(SessionOverlay.ENABLED, true)
-        if (!allowed || (!annotate && !controls)) return dismissOverlay()
-        if (marks?.attached == true && (overlay != null) == controls) return
-        dismissOverlay()
-        marks = if (controls) MarkWindow.open(this) { stopSession("user_stop") } else MarkWindow.open(this)
-        overlay?.setMuted(muted)
-        recovery.firstReadyAt?.let { overlay?.startTimer(it) }
+        if (!allowed || (!annotate && !controls)) {
+            dismissOverlay()
+            return
+        }
+        if (marks?.attached != true || (overlay != null) != controls) {
+            dismissOverlay()
+            marks = if (controls) MarkWindow.open(this) { stopSession("user_stop") } else MarkWindow.open(this)
+            overlay?.setMuted(muted)
+            recovery.firstReadyAt?.let { overlay?.startTimer(it) }
+        }
+        renegotiateAnnotationsIfNeeded()
+    }
+
+    private fun renegotiateAnnotationsIfNeeded() {
+        val window = marks
+        val ready = status == SessionStatus.CONNECTED || status == SessionStatus.EXECUTING
+        if (!ReconnectPolicy.needsAnnotationRenegotiation(
+                sessionReady = ready,
+                handshakeInFlight = sessionJob?.isActive == true,
+                negotiatedMarks = negotiatedMarks,
+                windowAttached = window?.attached == true,
+                annotationsEnabled = window?.annotationsEnabled == true,
+            )) return
+        OverlayLog.i("Annotations enabled mid-session; replacing peer to renegotiate drawing")
+        val online = getSystemService(android.net.ConnectivityManager::class.java).activeNetwork != null
+        if (recovery.reconnectNow(SystemClock.elapsedRealtime(), online) == ReconnectPolicy.Action.REPLACE) {
+            detachPeer()
+        }
     }
 
     private fun dismissOverlay() {
@@ -251,6 +274,7 @@ class OverlayService : Service() {
         lastStopReason = ""
         muted = false
         created = false
+        negotiatedMarks = false
         sampled = false
         if (MarkWindow.current != null) return fail("请先结束电脑标注会话")
         val loaded = AuthManager.load(this)
@@ -368,7 +392,9 @@ class OverlayService : Service() {
                         accountRejected = true
                         return@launch fail("登录已失效，请重新登录")
                     }
-                    rtc.connect(creds, proxyUrl, model, marks = marks?.annotationsEnabled == true)
+                    val wantMarks = marks?.annotationsEnabled == true
+                    negotiatedMarks = wantMarks
+                    rtc.connect(creds, proxyUrl, model, marks = wantMarks)
                 } catch (e: Exception) {
                     if (rtcClient !== rtc || e is kotlinx.coroutines.CancellationException) return@launch
                     OverlayLog.e("Skydive 建联失败", e)
@@ -420,6 +446,7 @@ class OverlayService : Service() {
     private fun detachPeer() {
         OverlayLog.i("Network interrupted; retaining projection for reconnect")
         created = false
+        negotiatedMarks = false
         sessionJob?.cancel()
         sessionJob = null
         commandJob?.cancel()
@@ -441,6 +468,7 @@ class OverlayService : Service() {
         val elapsed = now - opened
         OverlayLog.i("voice readyMs=$elapsed permissionsMs=$permissions netStartMs=${elapsed - permissions}")
         setStatus(SessionStatus.CONNECTED)
+        renegotiateAnnotationsIfNeeded()
     }
 
     private fun checkAccessibilityHealth(nowMs: Long) {
@@ -639,6 +667,7 @@ class OverlayService : Service() {
     fun stopSession(reason: String) {
         OverlayLog.i("Stopping session reason=$reason")
         dismissOverlay()
+        negotiatedMarks = false
         recovery.stop()
         lastStopReason = reason
         startupJob?.cancel()

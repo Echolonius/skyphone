@@ -46,6 +46,14 @@ internal class ReconnectPolicy {
         return Action.REPLACE
     }
 
+    /** Immediate peer replacement for mid-session capability changes; keeps backoff attempts and firstReadyAt intact. */
+    fun reconnectNow(now: Long, online: Boolean = true): Action {
+        if (stopped || retryAt != null) return Action.WAIT
+        if (!online && lostAt == null) lostAt = now
+        retryAt = now
+        return Action.REPLACE
+    }
+
     fun tick(now: Long, online: Boolean): Action {
         if (stopped) return Action.WAIT
         if (stableAt?.let { now >= it } == true && lostAt == null) {
@@ -69,6 +77,14 @@ internal class ReconnectPolicy {
     }
 
     companion object {
+        fun needsAnnotationRenegotiation(
+            sessionReady: Boolean,
+            handshakeInFlight: Boolean,
+            negotiatedMarks: Boolean,
+            windowAttached: Boolean,
+            annotationsEnabled: Boolean,
+        ): Boolean = sessionReady && !handshakeInFlight && !negotiatedMarks && windowAttached && annotationsEnabled
+
         fun transient(error: Throwable): Boolean {
             if (error is SkydiveHttpException) return error.status == 408 || error.status in 500..599
             // A VPN can drop the TCP socket mid-handshake during a network switch.

@@ -14,6 +14,7 @@ import org.json.*;
 
 final class Board extends View {
     private static final int BLUE=0xff1674ff, GREEN=0xff00bf88, GOLD=0xffffbd00;
+    private static final int INK=0xff131313, PAPER=0xffffffff;
     private final List<RectF> labels = new ArrayList<>();
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint tp=new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -23,6 +24,8 @@ final class Board extends View {
     private final float dp;
     private final android.content.SharedPreferences prefs;
     private final Runnable refresh=this::refreshMarks;
+    private final CaptionCoalescer coalescer;
+    private boolean drewShapes;
 
     Board(Context c) {
         super(c);
@@ -31,26 +34,44 @@ final class Board extends View {
         guard=c.getSystemService(KeyguardManager.class);
         tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        coalescer=new CaptionCoalescer(SystemClock::uptimeMillis,this::postDelayed,this::removeCallbacks,this::publishContent);
     }
     void clearMarks() {
         marks.clear();
         removeCallbacks(refresh);
-        contentChanged();
+        contentChanged(false);
     }
-    @Override protected void onDetachedFromWindow() {clearMarks(); super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow() {
+        coalescer.cancelPending();
+        clearMarks();
+        super.onDetachedFromWindow();
+    }
     void accept(JSONObject msg) {
         if (guard.isKeyguardLocked()) { clearMarks(); return; }
+        boolean streaming=MarkStore.isStreamingDelta(msg);
         marks.accept(msg, SystemClock.uptimeMillis(), prefs.getInt("marks_seconds", 0));
-        contentChanged();
+        contentChanged(streaming);
     }
-    private void contentChanged() {
+    private void contentChanged(boolean streaming) {
+        coalescer.submit(!streaming);
+    }
+    private void publishContent() {
         if (captions != null) captions.accept(marks.caption());
-        invalidate();
+        scheduleExpiry();
+        if (captions == null || drewShapes || marks.hasShapes()) invalidate();
+    }
+    private void scheduleExpiry() {
+        removeCallbacks(refresh);
+        if (marks.isEmpty()) return;
+        long now=SystemClock.uptimeMillis(),wait=Long.MAX_VALUE;
+        for (Mark m:marks.values()) wait=Math.min(wait,Math.max(16L,m.expires-now));
+        postDelayed(refresh,Math.min(wait,1000L));
     }
     private void refreshMarks() {
-        if (guard.isKeyguardLocked()) clearMarks();
-        else if (marks.expire(SystemClock.uptimeMillis())) contentChanged();
-        else invalidate();
+        if (guard.isKeyguardLocked()) { clearMarks(); return; }
+        if (marks.expire(SystemClock.uptimeMillis())) contentChanged(false);
+        else if (captions == null || drewShapes || marks.hasShapes()) invalidate();
+        else scheduleExpiry();
     }
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) {
         if (oldW>0 && oldH>0 && (w!=oldW||h!=oldH)) clearMarks();
@@ -157,12 +178,13 @@ final class Board extends View {
             box.offsetTo(left,y);
         }
         occupied.add(box);
-        paint(0xff101829,fade,Paint.Style.FILL,0);c.drawRoundRect(box,15*dp,15*dp,p);
-        paint(0xffc5e0ff,fade*.4f,Paint.Style.STROKE,dp*.7f);c.drawRoundRect(box,15*dp,15*dp,p);
+        paint(INK,fade,Paint.Style.FILL,0);c.drawRoundRect(box,15*dp,15*dp,p);
+        paint(PAPER,fade*.4f,Paint.Style.STROKE,dp*.7f);c.drawRoundRect(box,15*dp,15*dp,p);
         c.save();c.translate(left+pad,y+padY);layout.draw(c);c.restore();
     }
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);removeCallbacks(refresh);
+        drewShapes=false;
         if(guard.isKeyguardLocked()){if(!marks.isEmpty())post(refresh);return;}
         long now=SystemClock.uptimeMillis(),wait=Long.MAX_VALUE;
         labels.clear();
@@ -176,7 +198,7 @@ final class Board extends View {
             }
             float alpha=Math.min(1f,left/350f);
             wait=Math.min(wait,left>350?left-350:16);
-            if(isLabel)label(c,m,alpha,labels);else shape(c,m,alpha);
+            if(isLabel)label(c,m,alpha,labels);else{drewShapes=true;shape(c,m,alpha);}
         }
         if(!marks.isEmpty())postDelayed(refresh,Math.min(wait,1000));
     }

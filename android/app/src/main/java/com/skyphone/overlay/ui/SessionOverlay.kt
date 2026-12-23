@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Region
+import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -12,21 +13,28 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
-import android.widget.FrameLayout
-import android.widget.ScrollView
 import android.widget.Chronometer
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import androidx.core.view.isVisible
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The interactive part of the shared annotation window. */
-internal class SessionOverlay(context: Context, stop: () -> Unit) : FrameLayout(context) {
+internal class SessionOverlay(
+    context: Context,
+    stop: () -> Unit,
+    private val onTouchRegionReady: () -> Unit = {},
+) : FrameLayout(context) {
     companion object {
         const val ENABLED = "session_controls"
     }
 
     private val screenBounds = Rect()
     private val touchRegion = Region()
+    private val touchTracker = TouchRegionTracker()
+    private var lastSafeInsets: SafeInsets? = null
     private var endOffset = context.dp(12)
     private var topOffset = context.dp(56)
     private var collapsed = false
@@ -34,45 +42,64 @@ internal class SessionOverlay(context: Context, stop: () -> Unit) : FrameLayout(
         text = DateUtils.formatElapsedTime(0L)
         textSize = 16f
         fontFeatureSettings = "tnum"
+        includeFontPadding = false
         setTextColor(context.ink)
         setSingleLine()
-        setPadding(context.dp(10), 0, context.dp(10), 0)
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(context.dp(6), 0, context.dp(6), 0)
     }
     private val muted = context.label("已静音", 13, context.alert).apply {
         visibility = View.GONE
-        setPadding(context.dp(6), 0, context.dp(6), 0)
+        setSingleLine()
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(context.dp(4), 0, context.dp(4), 0)
     }
-    private val caption = context.label("", 16, Color.WHITE).apply {
+    private val caption = context.label("", 16, context.paper).apply {
         gravity = Gravity.START
         maxWidth = context.dp(308)
         setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(14))
         setLineSpacing(context.dp(2).toFloat(), 1f)
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        // Not a live region: TalkBack would otherwise re-read the whole transcript on every delta.
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
     }
     private val body = object : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val maxHeight = minOf(context.dp(176), resources.displayMetrics.heightPixels / 3)
+            val available = MeasureSpec.getSize(heightMeasureSpec)
+            val maxHeight = minOf(context.dp(176), if (available > 0) available / 3 else context.dp(176))
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST))
         }
     }.apply {
-        setBackgroundColor(0xff101829.toInt())
+        setBackgroundColor(context.ink)
         addView(caption)
         visibility = View.GONE
     }
     private val arrow = context.icon(Glyph.NEXT).apply { rotation = -90f }
     private val handle = context.stack(false).apply {
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setPadding(context.dp(10), 0, context.dp(4), 0)
+        setPadding(context.dp(8), 0, context.dp(2), 0)
         put(Brand(context), w = context.dp(24), h = context.dp(24))
         put(timer, w = WRAP_CONTENT)
         put(muted, w = WRAP_CONTENT)
-        put(arrow, w = context.dp(20), h = context.dp(20))
+        put(arrow, w = context.dp(18), h = context.dp(18))
         action {
             collapsed = !collapsed
             updatePanel()
         }
     }
-    private val panel = context.stack().apply {
+    private val panel = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val insets = currentInsets()
+            val maxW = OverlayGeometry.safeWidth(MeasureSpec.getSize(widthMeasureSpec), insets)
+            val maxH = OverlayGeometry.safeHeight(MeasureSpec.getSize(heightMeasureSpec), insets)
+            val wSpec = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) widthMeasureSpec
+                else MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST)
+            val hSpec = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightMeasureSpec
+                else MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST)
+            super.onMeasure(wSpec, hSpec)
+        }
+    }.apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
         background = context.shape(Color.TRANSPARENT, 24)
         clipToOutline = true
         foreground = context.shape(Color.TRANSPARENT, 24, border = true)
@@ -80,11 +107,12 @@ internal class SessionOverlay(context: Context, stop: () -> Unit) : FrameLayout(
             setBackgroundColor(context.paper)
             val padding = context.dp(4)
             setPadding(padding, padding, padding, padding)
-            put(handle, w = WRAP_CONTENT, weight = 1f)
-            put(context.label("停止", 15, Color.WHITE, true).apply {
+            put(handle, w = 0, weight = 1f)
+            put(context.label("停止", 15, context.paper, true).apply {
                 contentDescription = "停止会话"
-                action(0xffc8322b.toInt(), click = stop)
-                setPadding(context.dp(14), 0, context.dp(14), 0)
+                setSingleLine()
+                action(context.ink, click = stop)
+                setPadding(context.dp(12), 0, context.dp(12), 0)
             }, w = WRAP_CONTENT)
         })
         put(body)
@@ -97,7 +125,7 @@ internal class SessionOverlay(context: Context, stop: () -> Unit) : FrameLayout(
     }
 
     fun setCaption(text: String) {
-        if (caption.text == text) return
+        if (caption.text.toString() == text) return
         val first = caption.text.isEmpty()
         val follow = !body.canScrollVertically(1)
         caption.text = text
@@ -167,26 +195,53 @@ internal class SessionOverlay(context: Context, stop: () -> Unit) : FrameLayout(
         position(endOffset, topOffset)
     }
 
-    private fun position(x: Int, y: Int) {
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        val applied = super.onApplyWindowInsets(insets)
+        val next = currentInsets()
+        if (next != lastSafeInsets) {
+            lastSafeInsets = next
+            requestLayout()
+        }
+        if (width > 0 && height > 0) position(endOffset, topOffset)
+        return applied
+    }
+
+    private fun currentInsets(): SafeInsets? {
         val bars = rootWindowInsets?.getInsetsIgnoringVisibility(
-            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) ?: return
-        val maxX = (width - bars.left - bars.right - panel.width).coerceAtLeast(0)
-        val maxY = (height - bars.top - bars.bottom - panel.height).coerceAtLeast(0)
-        endOffset = x.coerceIn(0, maxX)
-        topOffset = y.coerceIn(0, maxY)
-        val left = bars.left + if (layoutDirection == LAYOUT_DIRECTION_RTL) endOffset else maxX - endOffset
-        val top = bars.top + topOffset
-        panel.x = left.toFloat()
-        panel.y = top.toFloat()
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) ?: return null
+        return SafeInsets(bars.left, bars.top, bars.right, bars.bottom)
+    }
+
+    private fun position(x: Int, y: Int) {
+        if (width <= 0 || height <= 0 || panel.width <= 0 || panel.height <= 0) return
+        val placement = OverlayGeometry.place(
+            windowWidth = width,
+            windowHeight = height,
+            panelWidth = panel.width,
+            panelHeight = panel.height,
+            insets = currentInsets(),
+            requestedEnd = x,
+            requestedTop = y,
+            rtl = layoutDirection == LAYOUT_DIRECTION_RTL,
+        )
+        endOffset = placement.endOffset
+        topOffset = placement.topOffset
+        panel.x = placement.left.toFloat()
+        panel.y = placement.top.toFloat()
+        val surface = rootSurfaceControl ?: return
         // Only the panel handles input. The rest of the window is a pass-through drawing surface.
-        touchRegion.set(left, top, left + panel.width, top + panel.height)
-        rootSurfaceControl?.setTouchableRegion(touchRegion)
+        if (touchTracker.shouldApply(placement.left, placement.top, placement.right, placement.bottom)) {
+            touchRegion.set(placement.left, placement.top, placement.right, placement.bottom)
+            surface.setTouchableRegion(touchRegion)
+            onTouchRegionReady()
+        }
     }
 
     fun bounds(): Rect? = if (panel.isShown && panel.getGlobalVisibleRect(screenBounds)) screenBounds else null
 
     override fun onDetachedFromWindow() {
         timer.stop()
+        touchTracker.reset()
         super.onDetachedFromWindow()
     }
 }

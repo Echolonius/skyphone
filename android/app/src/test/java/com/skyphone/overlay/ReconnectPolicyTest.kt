@@ -69,6 +69,47 @@ class ReconnectPolicyTest {
         assertEquals(CONNECT, p.tick(now+17000, true))
     }
 
+    @Test fun midSessionRenegotiationReconnectsImmediatelyWithoutBackoffOrTimerReset() {
+        p.connecting(100)
+        assertEquals(3_500L, p.ready(3_500))
+
+        assertEquals(REPLACE, p.reconnectNow(10_000, online = true))
+        assertEquals(WAIT, p.reconnectNow(10_050, online = true))
+        assertEquals(CONNECT, p.tick(10_100, online = true))
+        assertEquals(3_500L, p.ready(11_000))
+        assertEquals(3_500L, p.firstReadyAt)
+
+        assertEquals(REPLACE, p.failed(12_000))
+        assertEquals(WAIT, p.tick(12_999, online = true))
+        assertEquals(CONNECT, p.tick(13_000, online = true))
+    }
+
+    @Test fun reconnectNowWaitsForNetworkWhenOfflineAndRespectsStop() {
+        p.connecting(0)
+        assertEquals(1_000L, p.ready(1_000))
+        assertEquals(REPLACE, p.reconnectNow(2_000, online = false))
+        assertEquals(WAIT, p.tick(2_500, online = false))
+        assertEquals(CONNECT, p.tick(3_000, online = true))
+
+        p.stop()
+        assertEquals(WAIT, p.reconnectNow(4_000, online = true))
+    }
+
+    @Test fun needsAnnotationRenegotiationOnlyWhenReadyAndCapabilityMissing() {
+        assertTrue(ReconnectPolicy.needsAnnotationRenegotiation(
+            sessionReady = true,
+            handshakeInFlight = false,
+            negotiatedMarks = false,
+            windowAttached = true,
+            annotationsEnabled = true,
+        ))
+        assertFalse(ReconnectPolicy.needsAnnotationRenegotiation(false, false, false, true, true))
+        assertFalse(ReconnectPolicy.needsAnnotationRenegotiation(true, true, false, true, true))
+        assertFalse(ReconnectPolicy.needsAnnotationRenegotiation(true, false, true, true, true))
+        assertFalse(ReconnectPolicy.needsAnnotationRenegotiation(true, false, false, false, true))
+        assertFalse(ReconnectPolicy.needsAnnotationRenegotiation(true, false, false, true, false))
+    }
+
     @Test fun noAuthQuotaOrCertificateRetries() {
         for (code in listOf(400,401,403,429)) assertFalse(ReconnectPolicy.transient(SkydiveHttpException(code,"")))
         assertFalse(ReconnectPolicy.transient(javax.net.ssl.SSLHandshakeException("certificate")

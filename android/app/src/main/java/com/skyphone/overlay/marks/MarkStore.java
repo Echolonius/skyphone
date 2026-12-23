@@ -53,6 +53,20 @@ final class MarkStore {
         return lines.toString();
     }
 
+    static boolean isStreamingDelta(JSONObject msg) {
+        JSONObject cmd = msg.optJSONObject("cmd");
+        return cmd != null && !msg.has("remove")
+            && msg.optString("id", "").startsWith("draft:")
+            && "computer.label".equals(cmd.optString("type"));
+    }
+
+    boolean hasShapes() {
+        for (Mark mark : marks.values()) {
+            if (!"label".equals(mark.kind)) return true;
+        }
+        return false;
+    }
+
     boolean expire(long now) { return marks.values().removeIf(mark -> mark.expires <= now); }
     Collection<Mark> values() { return marks.values(); }
     boolean isEmpty() { return marks.isEmpty(); }
